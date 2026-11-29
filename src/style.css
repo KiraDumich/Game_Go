@@ -193,8 +193,8 @@ canvas {
   color: #8b9bb4;
 }
 
-/* --- Мобильная адаптация: игра заполняет весь экран телефона --- */
-@media (pointer: coarse) and (hover: none) {
+/* --- Вертикальный экран телефона: игра заполняет весь экран без отступов --- */
+@media (orientation: portrait) {
   #app {
     padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
       env(safe-area-inset-left, 0px);

@@ -157,7 +157,8 @@ export class MenuScene extends Phaser.Scene {
   private sandboxJoyCenterX = 0;
   private sandboxJoyCenterY = 0;
   private sandboxJoyRadius = 42;
-  private sandboxJoyAxis = 0;
+  private sandboxJoyLastX = 0;
+  private sandboxJoyPendingDeltaX = 0;
   private sandboxGasBg?: Phaser.GameObjects.Rectangle;
   private sandboxBrakeBg?: Phaser.GameObjects.Rectangle;
   private sandboxJoyKnob?: Phaser.GameObjects.Arc;
@@ -211,7 +212,8 @@ export class MenuScene extends Phaser.Scene {
     this.sandboxGasPointerId = null;
     this.sandboxBrakePointerId = null;
     this.sandboxJoyPointerId = null;
-    this.sandboxJoyAxis = 0;
+    this.sandboxJoyLastX = 0;
+    this.sandboxJoyPendingDeltaX = 0;
     this.triedSteer = false;
     this.triedGas = false;
     this.triedNitro = false;
@@ -1656,7 +1658,10 @@ export class MenuScene extends Phaser.Scene {
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
         this.sandboxJoyPointerId = pointer.id;
-        this.updateSandboxJoystick(pointer.x);
+        this.sandboxJoyLastX = pointer.x;
+        this.sandboxJoyPendingDeltaX = 0;
+        const knobOffset = Phaser.Math.Clamp(pointer.x - this.sandboxJoyCenterX, -this.sandboxJoyRadius, this.sandboxJoyRadius);
+        this.sandboxJoyKnob?.setPosition(this.sandboxJoyCenterX + knobOffset, this.sandboxJoyCenterY + 8).setFillStyle(0xfee761, 0.95);
       });
     const joyTitle = this.add
       .text(jx, jy - 44, '◄ РУЛЬ (ДЖОЙСТИК) ►', {
@@ -1821,16 +1826,18 @@ export class MenuScene extends Phaser.Scene {
 
   private releaseSandboxJoystick(): void {
     this.sandboxJoyPointerId = null;
-    this.sandboxJoyAxis = 0;
+    this.sandboxJoyPendingDeltaX = 0;
     this.sandboxJoyKnob?.setPosition(this.sandboxJoyCenterX, this.sandboxJoyCenterY + 8).setFillStyle(0x38bdf8, 0.95);
   }
 
   private updateSandboxJoystick(pointerX: number): void {
-    const raw = Phaser.Math.Clamp((pointerX - this.sandboxJoyCenterX) / this.sandboxJoyRadius, -1, 1);
-    this.sandboxJoyAxis = Math.abs(raw) < 0.08 ? 0 : raw;
-    if (Math.abs(this.sandboxJoyAxis) > 0.15) this.triedSteer = true;
+    const dx = pointerX - this.sandboxJoyLastX;
+    this.sandboxJoyLastX = pointerX;
+    this.sandboxJoyPendingDeltaX += dx;
+    if (Math.abs(dx) > 1.5) this.triedSteer = true;
+    const knobOffset = Phaser.Math.Clamp(pointerX - this.sandboxJoyCenterX, -this.sandboxJoyRadius, this.sandboxJoyRadius);
     this.sandboxJoyKnob
-      ?.setPosition(this.sandboxJoyCenterX + this.sandboxJoyAxis * this.sandboxJoyRadius, this.sandboxJoyCenterY + 8)
+      ?.setPosition(this.sandboxJoyCenterX + knobOffset, this.sandboxJoyCenterY + 8)
       .setFillStyle(0xfee761, 0.95);
   }
 
@@ -1900,13 +1907,20 @@ export class MenuScene extends Phaser.Scene {
     if (right) dx += 1;
     if (dx !== 0) this.triedSteer = true;
 
-    const steerAxis = dx !== 0 ? dx : this.sandboxJoyAxis;
     const halfCar = this.sandboxCar.displayWidth / 2 + 12;
     const minX = this.sandboxCenterX - this.sandboxWidth / 2 + halfCar;
     const maxX = this.sandboxCenterX + this.sandboxWidth / 2 - halfCar;
-    if (steerAxis !== 0) {
-      this.sandboxCar.x = Phaser.Math.Clamp(this.sandboxCar.x + steerAxis * SANDBOX_STEER_SPEED * seconds, minX, maxX);
-      this.sandboxCar.angle = steerAxis * 10;
+    if (dx !== 0) {
+      this.sandboxCar.x = Phaser.Math.Clamp(this.sandboxCar.x + dx * SANDBOX_STEER_SPEED * seconds, minX, maxX);
+      this.sandboxCar.angle = dx * 10;
+    } else if (this.sandboxJoyPendingDeltaX !== 0) {
+      const moveX = this.sandboxJoyPendingDeltaX * 2.0;
+      this.sandboxJoyPendingDeltaX = 0;
+      const prevX = this.sandboxCar.x;
+      this.sandboxCar.x = Phaser.Math.Clamp(prevX + moveX, minX, maxX);
+      const velocity = (this.sandboxCar.x - prevX) / Math.max(0.008, seconds);
+      const targetAngle = Phaser.Math.Clamp(velocity / 360, -1, 1) * 10;
+      this.sandboxCar.angle = Phaser.Math.Linear(this.sandboxCar.angle, targetAngle, Math.min(1, seconds * 18));
     } else {
       this.sandboxCar.angle = Phaser.Math.Linear(this.sandboxCar.angle, 0, Math.min(1, seconds * 12));
     }

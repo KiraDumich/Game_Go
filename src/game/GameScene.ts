@@ -39,9 +39,9 @@ const PLAYER_Y_PORTRAIT_RATIO = 0.33; // доля высоты от низа э�
 const PLAYER_Y_PORTRAIT_MIN = 296;
 const PLAYER_Y_PORTRAIT_MAX = 390;
 const STEER_TILT_DEG = 10; // наклон машины при повороте
-const JOYSTICK_RADIUS = 56; // максимальный ход ручки джойстика влево/вправо, px
-const JOYSTICK_DEADZONE = 0.08; // мёртвая зона в центре джойстика
-const JOYSTICK_STEER_MULTIPLIER = 1.2; // чуть более отзывчивый руль на джойстике
+const JOYSTICK_RADIUS = 56; // ход визуальной ручки руля влево/вправо, px
+const STEER_DRAG_GAIN = 2.2; // прямое передаточное число: сдвиг пальца × 2.2 = сдвиг машины (1 полоса ≈ 55 px пальцем)
+const STEER_TILT_VELOCITY_PX = 360; // боковая скорость (px/с), при которой кузов наклоняется на полный угол
 const MOBILE_PEDAL_COL_WIDTH = 148; // узкая вертикальная колонка слева — большой зазор между большими пальцами
 const MOBILE_PEDAL_GAP = 12;
 const MOBILE_JOYSTICK_WIDTH = 196;
@@ -208,7 +208,9 @@ export class GameScene extends Phaser.Scene {
   private joystickPointerId: number | null = null;
   private joystickCenterX = 0;
   private joystickCenterY = 0;
-  private joystickAxis = 0; // -1 (влево) .. 0 .. +1 (вправо)
+  private joystickLastPointerX = 0;
+  private joystickPendingDeltaX = 0; // прямой сдвиг пальца с прошлого кадра, px
+  private joystickKnobOffset = 0; // визуальное смещение ручки в пазу (-JOYSTICK_RADIUS..+JOYSTICK_RADIUS)
   private gasBtnBg?: Phaser.GameObjects.Rectangle;
   private brakeBtnBg?: Phaser.GameObjects.Rectangle;
   private joystickKnob?: Phaser.GameObjects.Arc;
@@ -291,7 +293,9 @@ export class GameScene extends Phaser.Scene {
     this.gasPointerId = null;
     this.brakePointerId = null;
     this.joystickPointerId = null;
-    this.joystickAxis = 0;
+    this.joystickLastPointerX = 0;
+    this.joystickPendingDeltaX = 0;
+    this.joystickKnobOffset = 0;
     this.gasBtnBg = undefined;
     this.brakeBtnBg = undefined;
     this.joystickKnob = undefined;
@@ -939,7 +943,7 @@ export class GameScene extends Phaser.Scene {
       .setStrokeStyle(2, 0xe0f2fe, 1)
       .setDepth(16);
 
-    // Расширенная сенсорная зона джойстика — легко подхватить большим пальцем правой руки
+    // Расширенная сенсорная зона руля — машина мгновенно повторяет движение большого пальца правой руки
     this.add
       .rectangle(jx, jy, joyW + 24, joyH + 24, 0x000000, 0.001)
       .setDepth(16.5)
@@ -947,7 +951,10 @@ export class GameScene extends Phaser.Scene {
       .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
         if (this.state !== 'racing' && this.state !== 'countdown') return;
         this.joystickPointerId = pointer.id;
-        this.updateJoystickFromPointer(pointer.x);
+        this.joystickLastPointerX = pointer.x;
+        this.joystickPendingDeltaX = 0;
+        this.joystickKnobOffset = Phaser.Math.Clamp(pointer.x - this.joystickCenterX, -JOYSTICK_RADIUS, JOYSTICK_RADIUS);
+        this.refreshJoystickVisual(0);
       });
   }
 
@@ -963,8 +970,9 @@ export class GameScene extends Phaser.Scene {
 
   private releaseJoystick(): void {
     this.joystickPointerId = null;
-    this.joystickAxis = 0;
-    this.refreshJoystickVisual();
+    this.joystickPendingDeltaX = 0;
+    this.joystickKnobOffset = 0;
+    this.refreshJoystickVisual(0);
   }
 
   private resetMobileInputs(): void {
@@ -974,14 +982,18 @@ export class GameScene extends Phaser.Scene {
   }
 
   private updateJoystickFromPointer(pointerX: number): void {
-    const raw = Phaser.Math.Clamp((pointerX - this.joystickCenterX) / JOYSTICK_RADIUS, -1, 1);
-    this.joystickAxis = Math.abs(raw) < JOYSTICK_DEADZONE ? 0 : raw;
-    this.refreshJoystickVisual();
+    const dx = pointerX - this.joystickLastPointerX;
+    this.joystickLastPointerX = pointerX;
+    if (this.state === 'racing') {
+      this.joystickPendingDeltaX += dx;
+    }
+    this.joystickKnobOffset = Phaser.Math.Clamp(pointerX - this.joystickCenterX, -JOYSTICK_RADIUS, JOYSTICK_RADIUS);
+    this.refreshJoystickVisual(dx);
   }
 
-  private refreshJoystickVisual(): void {
+  private refreshJoystickVisual(deltaX: number): void {
     if (!this.joystickKnob || !this.joystickKnobRing) return;
-    const knobX = this.joystickCenterX + this.joystickAxis * JOYSTICK_RADIUS;
+    const knobX = this.joystickCenterX + this.joystickKnobOffset;
     const knobY = this.joystickCenterY + 8;
     const isActive = this.joystickPointerId !== null;
     this.joystickKnob.setPosition(knobX, knobY).setFillStyle(isActive ? 0xfee761 : 0x38bdf8, 0.95);
@@ -989,8 +1001,8 @@ export class GameScene extends Phaser.Scene {
       .setPosition(knobX, knobY)
       .setFillStyle(isActive ? 0xfee761 : 0x38bdf8, isActive ? 0.28 : 0.2)
       .setStrokeStyle(2.5, isActive ? 0xfff3a1 : 0x7dd3fc, 0.95);
-    this.joystickLeftArrow?.setColor(this.joystickAxis < -0.15 ? '#fee761' : '#64748b');
-    this.joystickRightArrow?.setColor(this.joystickAxis > 0.15 ? '#fee761' : '#64748b');
+    this.joystickLeftArrow?.setColor(isActive && (deltaX < -0.5 || this.joystickKnobOffset < -10) ? '#fee761' : '#64748b');
+    this.joystickRightArrow?.setColor(isActive && (deltaX > 0.5 || this.joystickKnobOffset > 10) ? '#fee761' : '#64748b');
   }
 
   /** Выделенный крупный индикатор НИТРО — сразу видно готовность, на мобильном это большая кнопка. */
@@ -1585,10 +1597,14 @@ export class GameScene extends Phaser.Scene {
       return;
     }
 
-    if (this.joystickAxis !== 0) {
-      const move = this.joystickAxis * GAME_CONFIG.steerSpeed * JOYSTICK_STEER_MULTIPLIER * seconds;
-      this.player.x = this.clampCarX(this.player.x + move);
-      this.player.angle = this.joystickAxis * STEER_TILT_DEG;
+    if (this.joystickPendingDeltaX !== 0) {
+      const moveX = this.joystickPendingDeltaX * STEER_DRAG_GAIN;
+      this.joystickPendingDeltaX = 0;
+      const prevX = this.player.x;
+      this.player.x = this.clampCarX(prevX + moveX);
+      const actualVelocity = (this.player.x - prevX) / Math.max(0.008, seconds);
+      const targetAngle = Phaser.Math.Clamp(actualVelocity / STEER_TILT_VELOCITY_PX, -1, 1) * STEER_TILT_DEG;
+      this.player.angle = Phaser.Math.Linear(this.player.angle, targetAngle, Math.min(1, seconds * 18));
       return;
     }
 

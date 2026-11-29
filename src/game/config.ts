@@ -27,16 +27,21 @@ export function createGame(parent: string): Phaser.Game {
 
   const game = new Phaser.Game(config);
 
-  // Адаптация при повороте телефона или изменении размера окна
+  // Адаптация при переключении между вертикальным (телефон) и горизонтальным (ноутбук) экраном
   let currentWidth = initial.width;
   let currentHeight = initial.height;
   let currentMobile = initial.isMobileUi;
+  let lastWindowWidth = window.innerWidth;
   let resizeTimer: number | undefined;
 
   const handleResize = (): void => {
     window.clearTimeout(resizeTimer);
     resizeTimer = window.setTimeout(() => {
-      if (document.querySelector('.nick-overlay')) return;
+      const vw = window.innerWidth;
+      // Экранная клавиатура на телефоне меняет только высоту, не ширину — не сбрасываем ввод ника
+      if (document.querySelector('.nick-overlay') && Math.abs(vw - lastWindowWidth) < 40) return;
+      lastWindowWidth = vw;
+
       const next = computeViewportProfile();
       const sizeChanged =
         Math.abs(next.width - currentWidth) >= 24 || Math.abs(next.height - currentHeight) >= 24;
@@ -46,12 +51,12 @@ export function createGame(parent: string): Phaser.Game {
       currentMobile = next.isMobileUi;
       game.scale.resize(next.width, next.height);
 
-      // Пересобираем активную сцену под новую ориентацию (портрет ↔ альбом ↔ ПК)
+      // Пересобираем активную сцену под новый экран (ноутбук ↔ телефон)
       const active = game.scene.getScenes(true);
       for (const scene of active) {
         scene.scene.restart();
       }
-    }, 180);
+    }, 150);
   };
 
   window.addEventListener('resize', handleResize);
