@@ -24,6 +24,7 @@ import {
   makeSpriteTextures,
 } from './pixelArt';
 import { createRoadworksAnimations, loadRoadworksAssets, roadworksLayout } from './roadworks';
+import { raceSfx, type CollisionSoundKind } from './soundEffects';
 
 // --- Трасса ---
 const ROAD_WIDTH = 480;
@@ -34,11 +35,17 @@ const LANE_COUNT = 4;
 
 // --- Игрок ---
 const PLAYER_Y_FROM_BOTTOM = 110; // машина игрока стоит внизу экрана (ПК и альбомный режим)
-const PLAYER_Y_FROM_BOTTOM_PORTRAIT = 288; // на портретном телефоне — выше педалей и джойстика
+const PLAYER_Y_PORTRAIT_RATIO = 0.33; // доля высоты от низа экрана на портретном телефоне (выше кокпита)
+const PLAYER_Y_PORTRAIT_MIN = 296;
+const PLAYER_Y_PORTRAIT_MAX = 390;
 const STEER_TILT_DEG = 10; // наклон машины при повороте
 const JOYSTICK_RADIUS = 56; // максимальный ход ручки джойстика влево/вправо, px
 const JOYSTICK_DEADZONE = 0.08; // мёртвая зона в центре джойстика
 const JOYSTICK_STEER_MULTIPLIER = 1.2; // чуть более отзывчивый руль на джойстике
+const MOBILE_PEDAL_COL_WIDTH = 148; // узкая вертикальная колонка слева — большой зазор между большими пальцами
+const MOBILE_PEDAL_GAP = 12;
+const MOBILE_JOYSTICK_WIDTH = 196;
+const MOBILE_JOYSTICK_HEIGHT = 148;
 
 // --- Препятствия ---
 const SPAWN_Y = -80;
@@ -74,6 +81,7 @@ const SPEED_LINE_COUNT = 10;
 const NITRO_BAR_WIDTH = 172;
 const NITRO_BAR_HEIGHT = 18;
 const SPEED_BAR_WIDTH = 172;
+const BRAKE_SOUND_MIN_SPEED = 45; // минимальная скорость (px/с), с которой слышен визг тормозов
 
 type ObstacleSprite = Phaser.GameObjects.Image | Phaser.GameObjects.Sprite;
 
@@ -280,6 +288,9 @@ export class GameScene extends Phaser.Scene {
     this.joystickLeftArrow = undefined;
     this.joystickRightArrow = undefined;
 
+    raceSfx.stopAllLoops();
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => raceSfx.stopAllLoops());
+
     this.createTextures();
     createRoadworksAnimations(this);
     this.createWorld();
@@ -374,7 +385,12 @@ export class GameScene extends Phaser.Scene {
     // машина, выбранная в гараже (ShopScene) или сохранённая в браузере
     const car = findCar((this.registry.get('carId') as string | undefined) ?? loadSelectedCarId());
     const startX = this.laneCenter(1);
-    const startY = this.isPortrait ? height - PLAYER_Y_FROM_BOTTOM_PORTRAIT : height - PLAYER_Y_FROM_BOTTOM;
+    const portraitFromBottom = Phaser.Math.Clamp(
+      Math.round(height * PLAYER_Y_PORTRAIT_RATIO),
+      PLAYER_Y_PORTRAIT_MIN,
+      PLAYER_Y_PORTRAIT_MAX,
+    );
+    const startY = this.isPortrait ? height - portraitFromBottom : height - PLAYER_Y_FROM_BOTTOM;
 
     this.playerShadow = this.add
       .image(startX + SHADOW_OFFSET_X, startY + SHADOW_OFFSET_Y, 'car-shadow')
@@ -738,10 +754,10 @@ export class GameScene extends Phaser.Scene {
       .setOrigin(1, 0.5)
       .setDepth(10);
 
-    // 4. Полоса прогресса до финиша справа (на мобильном альбомном укорочена сверху, чтобы не мешать джойстику)
+    // 4. Полоса прогресса до финиша справа (на мобильном альбомном укорочена сверху, чтобы не мешать приподнятому джойстику)
     const barX = width - 38;
     const barTop = 158;
-    const barBottom = this.isMobileUi ? height - 216 : height - 28;
+    const barBottom = this.isMobileUi ? height - 268 : height - 28;
     const barHeight = Math.max(120, barBottom - barTop);
 
     this.add
@@ -776,63 +792,32 @@ export class GameScene extends Phaser.Scene {
   }
 
   /**
-   * Мобильное управление двумя руками:
-   * — левая рука: педали ТОРМОЗ и ГАЗ + крупная кнопка ⚡ НИТРО;
-   * — правая рука: виртуальный джойстик ◄ РУЛЬ ► для плавного руления влево/вправо.
+   * Мобильное управление двумя руками (эргономика под большие экраны — пальцы не мешают друг другу):
+   * — левая рука: вертикальная колонка у левого края — ⚡ НИТРО сверху, крупный ▲ ГАЗ по центру (повыше), ▼ ТОРМОЗ под ним;
+   * — правая рука: приподнятый виртуальный джойстик ◄ РУЛЬ ► на уровне педали ГАЗ с широким свободным зазором по центру.
    */
   private createMobileControls(): void {
     const { width, height } = this.scale;
-    const leftPadX = 14;
-    const bottomY = height - 18;
-    const brakeW = this.isPortrait ? 102 : 98;
-    const gasW = this.isPortrait ? 124 : 114;
-    const pedalGap = 10;
-    const brakeH = this.isPortrait ? 98 : 96;
-    const gasH = this.isPortrait ? 112 : 108;
-    const leftGroupW = brakeW + pedalGap + gasW;
+    const sidePad = this.isPortrait ? 12 : 16;
+    const bottomLift = this.isPortrait ? Phaser.Math.Clamp(Math.round(height * 0.08), 54, 96) : 38;
+    const baseBottom = height - bottomLift;
 
-    // 1. Кнопка ⚡ НИТРО прямо над педалями левой руки
-    this.createNitroModule(leftPadX + leftGroupW / 2, bottomY - gasH - 44, leftGroupW, 66);
+    const colW = MOBILE_PEDAL_COL_WIDTH;
+    const colCx = sidePad + colW / 2;
+    const brakeH = this.isPortrait ? 78 : 74;
+    const gasH = this.isPortrait ? 112 : 104;
+    const nitroH = 62;
 
-    // 2. Педаль ТОРМОЗ (левая-левая)
-    const brakeCx = leftPadX + brakeW / 2;
-    const brakeCy = bottomY - brakeH / 2;
-    this.brakeBtnBg = this.add
-      .rectangle(brakeCx, brakeCy, brakeW, brakeH, 0x2b141c, 0.84)
-      .setStrokeStyle(2, 0xf87171, 0.92)
-      .setDepth(14)
-      .setInteractive({ useHandCursor: true })
-      .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-        if (this.state !== 'racing' && this.state !== 'countdown') return;
-        this.brakePointerId = pointer.id;
-        this.brakeBtnBg?.setFillStyle(0x991b1b, 0.95).setStrokeStyle(3, 0xfca5a5, 1);
-      })
-      .on('pointerout', (pointer: Phaser.Input.Pointer) => {
-        if (this.brakePointerId === pointer.id) this.releaseBrakePedal();
-      });
+    const brakeCy = baseBottom - brakeH / 2;
+    const gasCy = brakeCy - brakeH / 2 - MOBILE_PEDAL_GAP - gasH / 2;
+    const nitroCy = gasCy - gasH / 2 - MOBILE_PEDAL_GAP - nitroH / 2;
 
-    this.add
-      .text(brakeCx, brakeCy - 12, '▼', {
-        ...DISPLAY_FONT,
-        fontSize: '20px',
-        color: '#fca5a5',
-      })
-      .setOrigin(0.5)
-      .setDepth(15);
-    this.add
-      .text(brakeCx, brakeCy + 18, 'ТОРМОЗ', {
-        ...DISPLAY_FONT,
-        fontSize: '11px',
-        color: '#fecaca',
-      })
-      .setOrigin(0.5)
-      .setDepth(15);
+    // 1. Кнопка ⚡ НИТРО сверху над педалью ГАЗ
+    this.createNitroModule(colCx, nitroCy, colW, nitroH);
 
-    // 3. Педаль ГАЗ (основная под большой палец левой руки)
-    const gasCx = leftPadX + brakeW + pedalGap + gasW / 2;
-    const gasCy = bottomY - gasH / 2;
+    // 2. Педаль ▲ ГАЗ — приподнята в естественную зону большого пальца левой руки
     this.gasBtnBg = this.add
-      .rectangle(gasCx, gasCy, gasW, gasH, 0x112b22, 0.86)
+      .rectangle(colCx, gasCy, colW, gasH, 0x112b22, 0.86)
       .setStrokeStyle(2.5, 0x4ade80, 0.95)
       .setDepth(14)
       .setInteractive({ useHandCursor: true })
@@ -840,13 +825,10 @@ export class GameScene extends Phaser.Scene {
         if (this.state !== 'racing' && this.state !== 'countdown') return;
         this.gasPointerId = pointer.id;
         this.gasBtnBg?.setFillStyle(0x15803d, 0.96).setStrokeStyle(3, 0xbbf7d0, 1);
-      })
-      .on('pointerout', (pointer: Phaser.Input.Pointer) => {
-        if (this.gasPointerId === pointer.id) this.releaseGasPedal();
       });
 
     this.add
-      .text(gasCx, gasCy - 14, '▲', {
+      .text(colCx, gasCy - 14, '▲', {
         ...DISPLAY_FONT,
         fontSize: '24px',
         color: '#86efac',
@@ -854,7 +836,7 @@ export class GameScene extends Phaser.Scene {
       .setOrigin(0.5)
       .setDepth(15);
     this.add
-      .text(gasCx, gasCy + 20, 'ГАЗ', {
+      .text(colCx, gasCy + 18, 'ГАЗ', {
         ...DISPLAY_FONT,
         fontSize: '15px',
         color: '#dcfce7',
@@ -862,11 +844,40 @@ export class GameScene extends Phaser.Scene {
       .setOrigin(0.5)
       .setDepth(15);
 
-    // 4. Виртуальный джойстик под правую руку (влево / вправо)
-    const joyW = 196;
-    const joyH = 152;
-    this.joystickCenterX = width - joyW / 2 - 14;
-    this.joystickCenterY = bottomY - joyH / 2 - 4;
+    // 3. Педаль ▼ ТОРМОЗ — прямо под педалью ГАЗ
+    this.brakeBtnBg = this.add
+      .rectangle(colCx, brakeCy, colW, brakeH, 0x2b141c, 0.84)
+      .setStrokeStyle(2, 0xf87171, 0.92)
+      .setDepth(14)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        if (this.state !== 'racing' && this.state !== 'countdown') return;
+        this.brakePointerId = pointer.id;
+        this.brakeBtnBg?.setFillStyle(0x991b1b, 0.95).setStrokeStyle(3, 0xfca5a5, 1);
+      });
+
+    this.add
+      .text(colCx, brakeCy - 11, '▼', {
+        ...DISPLAY_FONT,
+        fontSize: '18px',
+        color: '#fca5a5',
+      })
+      .setOrigin(0.5)
+      .setDepth(15);
+    this.add
+      .text(colCx, brakeCy + 16, 'ТОРМОЗ', {
+        ...DISPLAY_FONT,
+        fontSize: '11px',
+        color: '#fecaca',
+      })
+      .setOrigin(0.5)
+      .setDepth(15);
+
+    // 4. Приподнятый виртуальный джойстик под правую руку (на одной комфортной высоте с ГАЗ)
+    const joyW = MOBILE_JOYSTICK_WIDTH;
+    const joyH = MOBILE_JOYSTICK_HEIGHT;
+    this.joystickCenterX = width - joyW / 2 - sidePad;
+    this.joystickCenterY = gasCy;
     const jx = this.joystickCenterX;
     const jy = this.joystickCenterY;
 
@@ -877,7 +888,7 @@ export class GameScene extends Phaser.Scene {
 
     // Подпись джойстика и направляющий паз влево-вправо
     this.add
-      .text(jx, jy - 54, 'РУЛЬ', {
+      .text(jx, jy - 52, 'РУЛЬ', {
         ...DISPLAY_FONT,
         fontSize: '10px',
         color: '#94a3b8',
@@ -974,9 +985,11 @@ export class GameScene extends Phaser.Scene {
   /** Выделенный крупный индикатор НИТРО — сразу видно готовность, на мобильном это большая кнопка. */
   private createNitroModule(centerX: number, centerY: number, w: number, h: number): void {
     const compact = h < 80;
-    const left = -w / 2 + 12;
-    const right = w / 2 - 12;
-    this.nitroBarWidth = w - 24;
+    const narrow = w < 180;
+    const padX = narrow ? 10 : 12;
+    const left = -w / 2 + padX;
+    const right = w / 2 - padX;
+    this.nitroBarWidth = w - padX * 2;
     this.nitroBarHeight = compact ? 14 : NITRO_BAR_HEIGHT;
 
     this.nitroCardBg = this.add
@@ -988,33 +1001,35 @@ export class GameScene extends Phaser.Scene {
       });
     this.nitroAccentBar = this.add.rectangle(0, -h / 2 + 2, w, 4, 0x38bdf8);
 
-    const headerY = compact ? -15 : -34;
+    const headerY = compact ? -14 : -34;
     const header = this.add
       .text(left, headerY, '⚡ НИТРО', {
         ...DISPLAY_FONT,
-        fontSize: compact ? '11px' : '12px',
+        fontSize: narrow ? '10px' : compact ? '11px' : '12px',
         color: '#7dd3fc',
       })
       .setOrigin(0, 0.5);
 
     this.nitroSpaceBg = this.add
       .rectangle(right - 27, headerY, 54, 18, 0x38bdf8)
-      .setStrokeStyle(1, 0x7dd3fc);
+      .setStrokeStyle(1, 0x7dd3fc)
+      .setVisible(!narrow);
     this.nitroSpaceLabel = this.add
       .text(right - 27, headerY, this.isMobileUi ? 'ЖМИ!' : 'SPACE', {
         ...DISPLAY_FONT,
         fontSize: '9px',
         color: '#0f1424',
       })
-      .setOrigin(0.5);
+      .setOrigin(0.5)
+      .setVisible(!narrow);
 
     this.nitroText = this.add
-      .text(compact ? left + 84 : left, compact ? headerY : -4, 'ГОТОВО!', {
+      .text(narrow ? right : compact ? left + 84 : left, compact ? headerY : -4, 'ГОТОВО!', {
         ...DISPLAY_FONT,
-        fontSize: compact ? '11px' : '15px',
+        fontSize: narrow ? '9px' : compact ? '11px' : '15px',
         color: '#7dd3fc',
       })
-      .setOrigin(0, 0.5);
+      .setOrigin(narrow ? 1 : 0, 0.5);
 
     this.nitroPctText = this.add
       .text(right, compact ? 15 : -4, '100%', {
@@ -1025,7 +1040,7 @@ export class GameScene extends Phaser.Scene {
       .setOrigin(1, 0.5)
       .setVisible(!compact);
 
-    const barY = compact ? 15 : 26;
+    const barY = compact ? 14 : 26;
     const barTrack = this.add
       .rectangle(0, barY, this.nitroBarWidth, this.nitroBarHeight, 0x172036)
       .setStrokeStyle(1, 0x3b4a6e);
@@ -1119,13 +1134,14 @@ export class GameScene extends Phaser.Scene {
   private createPauseOverlay(): void {
     const { width, height } = this.scale;
     const cardW = Math.min(460, width - 36);
+    const cardH = 318;
     const shade = this.add.rectangle(0, 0, width, height, 0x0c0f1a, 0.78).setOrigin(0, 0).setInteractive();
     const card = this.add
-      .rectangle(width / 2, height / 2, cardW, 270, 0x151b2e, 0.96)
+      .rectangle(width / 2, height / 2, cardW, cardH, 0x151b2e, 0.96)
       .setStrokeStyle(2, 0x425075);
-    const accent = this.add.rectangle(width / 2, height / 2 - 133, cardW, 4, 0xfee761);
+    const accent = this.add.rectangle(width / 2, height / 2 - cardH / 2 + 2, cardW, 4, 0xfee761);
     const title = this.add
-      .text(width / 2, height / 2 - 74, 'ПАУЗА', {
+      .text(width / 2, height / 2 - 96, 'ПАУЗА', {
         ...DISPLAY_FONT,
         fontSize: this.isPortrait ? '36px' : '44px',
         color: '#fee761',
@@ -1135,7 +1151,7 @@ export class GameScene extends Phaser.Scene {
       ? 'Нажми «ПРОДОЛЖИТЬ», чтобы вернуться на трассу'
       : 'Esc — продолжить   ·   H — помощь   ·   Q — меню';
     const hint = this.add
-      .text(width / 2, height / 2 - 12, hintText, {
+      .text(width / 2, height / 2 - 34, hintText, {
         ...UI_FONT,
         fontSize: '14px',
         color: '#c0cbdc',
@@ -1145,7 +1161,7 @@ export class GameScene extends Phaser.Scene {
       .setOrigin(0.5);
 
     const resumeBtn = this.add
-      .text(width / 2, height / 2 + 44, this.isMobileUi ? 'ПРОДОЛЖИТЬ' : 'ПРОДОЛЖИТЬ [Esc]', {
+      .text(width / 2, height / 2 + 20, this.isMobileUi ? 'ПРОДОЛЖИТЬ' : 'ПРОДОЛЖИТЬ [Esc]', {
         ...DISPLAY_FONT,
         fontSize: '13px',
         color: '#121524',
@@ -1158,8 +1174,26 @@ export class GameScene extends Phaser.Scene {
       .on('pointerout', () => resumeBtn.setBackgroundColor('#fee761'))
       .on('pointerdown', () => this.resumeGame(this.time.now));
 
+    const soundLabel = () => (raceSfx.isMuted() ? '🔇 ЗВУК: ВЫКЛ' : '🔊 ЗВУК: ВКЛ');
+    const soundBtn = this.add
+      .text(width / 2, height / 2 + 72, soundLabel(), {
+        ...DISPLAY_FONT,
+        fontSize: '12px',
+        color: raceSfx.isMuted() ? '#94a3b8' : '#7dd3fc',
+        backgroundColor: '#1d2742',
+        padding: { x: 20, y: 10 },
+      })
+      .setOrigin(0.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerover', () => soundBtn.setBackgroundColor('#2a385c'))
+      .on('pointerout', () => soundBtn.setBackgroundColor('#1d2742'))
+      .on('pointerdown', () => {
+        const muted = raceSfx.toggleMuted();
+        soundBtn.setText(soundLabel()).setColor(muted ? '#94a3b8' : '#7dd3fc');
+      });
+
     const menuBtn = this.add
-      .text(width / 2, height / 2 + 98, this.isMobileUi ? 'В ГЛАВНОЕ МЕНЮ' : 'В ГЛАВНОЕ МЕНЮ [Q]', {
+      .text(width / 2, height / 2 + 122, this.isMobileUi ? 'В ГЛАВНОЕ МЕНЮ' : 'В ГЛАВНОЕ МЕНЮ [Q]', {
         ...DISPLAY_FONT,
         fontSize: '12px',
         color: '#ffffff',
@@ -1173,7 +1207,7 @@ export class GameScene extends Phaser.Scene {
       .on('pointerdown', () => this.exitToMenu());
 
     this.pauseOverlay = this.add
-      .container(0, 0, [shade, card, accent, title, hint, resumeBtn, menuBtn])
+      .container(0, 0, [shade, card, accent, title, hint, resumeBtn, soundBtn, menuBtn])
       .setDepth(30)
       .setVisible(false);
   }
@@ -1291,6 +1325,8 @@ export class GameScene extends Phaser.Scene {
     this.pauseKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
     this.helpKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.H);
     this.menuKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.Q);
+    this.input.keyboard.on('keydown', () => raceSfx.unlock());
+    this.input.on('pointerdown', () => raceSfx.unlock());
 
     this.createTouchInput();
   }
@@ -1354,6 +1390,7 @@ export class GameScene extends Phaser.Scene {
     this.state = 'paused';
     this.pausedAt = time;
     this.resetMobileInputs();
+    raceSfx.stopAllLoops();
     this.tweens.pauseAll(); // замирают всплывающие надписи и отлетающие препятствия
     this.anims.pauseAll(); // и мигалки с рабочими
     this.centerText.setVisible(false); // отсчёт 3-2-1 не должен наезжать на PAUSE; updateCountdown покажет его снова
@@ -1365,6 +1402,7 @@ export class GameScene extends Phaser.Scene {
     this.state = 'help';
     this.pausedAt = time;
     this.resetMobileInputs();
+    raceSfx.stopAllLoops();
     this.tweens.pauseAll();
     this.anims.pauseAll();
     this.centerText.setVisible(false);
@@ -1386,6 +1424,11 @@ export class GameScene extends Phaser.Scene {
     this.pauseOverlay.setVisible(false);
     this.helpOverlay.setVisible(false);
     this.state = this.stateBeforePause;
+
+    const remainingNitroMs = this.nitroUntil - time;
+    if (this.state === 'racing' && remainingNitroMs > 150) {
+      raceSfx.playNitroBoost(remainingNitroMs);
+    }
   }
 
   // --- Подсказка перед уровнем ---
@@ -1490,6 +1533,7 @@ export class GameScene extends Phaser.Scene {
     this.nitroUntil = time + GAME_CONFIG.nitroDurationMs;
     this.nitroReadyAt = time + GAME_CONFIG.nitroCooldownMs;
     this.nitroWasReady = false;
+    raceSfx.playNitroBoost(GAME_CONFIG.nitroDurationMs);
     this.showPopup(this.player.x, this.player.y - 50, '⚡ НИТРО!', '#fee761');
   }
 
@@ -1513,6 +1557,10 @@ export class GameScene extends Phaser.Scene {
     // после нитро скорость плавно возвращается к обычному пределу (до 180 км/ч)
     if (this.speed > maxSpeed) this.speed = Math.max(maxSpeed, this.speed - GAME_CONFIG.brake * seconds);
     this.speed = Phaser.Math.Clamp(this.speed, 0, MAX_NITRO_SPEED_PX);
+
+    const isBrakingAudio = !hasNitro && isBrake && this.speed > BRAKE_SOUND_MIN_SPEED;
+    const speedRatio = Phaser.Math.Clamp(this.speed / MAX_PLAYER_SPEED_PX, 0, 1);
+    raceSfx.updateBraking(isBrakingAudio, speedRatio);
   }
 
   private steer(seconds: number): void {
@@ -2226,6 +2274,8 @@ export class GameScene extends Phaser.Scene {
     this.speed *= GAME_CONFIG.crashSpeedFactor;
     this.nitroUntil = 0;
     this.invulnerableUntil = time + GAME_CONFIG.invulnerableMs;
+    raceSfx.stopNitro();
+    raceSfx.playCollision(this.collisionSoundKind(hit), this.lives <= 0);
     this.cameras.main.shake(200, 0.012);
     this.cameras.main.flash(150, 228, 59, 68);
     this.spawnImpactSparks((this.player.x + hit.sprite.x) / 2, (this.player.y + hit.sprite.y) / 2);
@@ -2233,6 +2283,12 @@ export class GameScene extends Phaser.Scene {
     this.knockAway(hit);
 
     if (this.lives <= 0) this.crashOut();
+  }
+
+  private collisionSoundKind(obstacle: Obstacle): CollisionSoundKind {
+    if (obstacle.fixed) return 'heavy';
+    if (obstacle.isCar) return 'car';
+    return 'cone';
   }
 
   /** Веер ярких пиксельных искр при столкновении. */
@@ -2354,6 +2410,7 @@ export class GameScene extends Phaser.Scene {
   private finishLevel(): void {
     this.state = 'finished';
     this.resetMobileInputs();
+    raceSfx.stopAllLoops();
     this.forgetKeyPresses();
     this.player.setAlpha(1).setAngle(0);
     this.resetPlayerEffects();
@@ -2538,6 +2595,7 @@ export class GameScene extends Phaser.Scene {
   private crashOut(): void {
     this.state = 'crashed';
     this.resetMobileInputs();
+    raceSfx.stopAllLoops();
     this.forgetKeyPresses();
     this.finishActionBtn?.destroy();
     this.finishActionBtn = undefined;
@@ -2575,6 +2633,7 @@ export class GameScene extends Phaser.Scene {
 
   private exitToMenu(): void {
     // Если выходим из паузы, возвращаем анимации и твины в активное состояние
+    raceSfx.stopAllLoops();
     this.tweens.resumeAll();
     this.anims.resumeAll();
     this.scene.start('MenuScene');
@@ -2619,7 +2678,7 @@ export class GameScene extends Phaser.Scene {
     if (hasNitro) {
       const remainRatio = Phaser.Math.Clamp((this.nitroUntil - time) / GAME_CONFIG.nitroDurationMs, 0, 1);
       const pulse = 0.88 + Math.sin(time * 0.025) * 0.12;
-      this.nitroText.setText('АКТИВНО!').setColor('#fee761');
+      this.nitroText.setText(this.isMobileUi ? 'АКТИВ!' : 'АКТИВНО!').setColor('#fee761');
       this.nitroPctText.setText(`${Math.ceil(remainRatio * 100)}%`).setColor('#fee761');
       this.nitroBarFill.setDisplaySize(innerBarW * remainRatio, innerBarH).setFillStyle(0xfee761).setAlpha(pulse);
       this.nitroCardBg.setStrokeStyle(2, 0xfee761, 1);
@@ -2628,7 +2687,8 @@ export class GameScene extends Phaser.Scene {
       this.nitroSpaceLabel.setColor('#0f1424');
     } else if (cooldownLeft > 0) {
       const chargeRatio = Phaser.Math.Clamp(1 - cooldownLeft / rechargeMs, 0, 1);
-      this.nitroText.setText(`ЗАРЯД ${(cooldownLeft / 1000).toFixed(1)}с`).setColor('#cbd5e1');
+      const secText = `${(cooldownLeft / 1000).toFixed(1)}с`;
+      this.nitroText.setText(this.isMobileUi ? secText : `ЗАРЯД ${secText}`).setColor('#cbd5e1');
       this.nitroPctText.setText(`${Math.floor(chargeRatio * 100)}%`).setColor('#94a3b8');
       this.nitroBarFill.setDisplaySize(innerBarW * chargeRatio, innerBarH).setFillStyle(0x60a5fa).setAlpha(0.85);
       this.nitroCardBg.setStrokeStyle(1.5, 0x475569, 0.9);
@@ -2648,7 +2708,7 @@ export class GameScene extends Phaser.Scene {
         });
       }
       const readyGlow = 0.84 + Math.sin(time * 0.009) * 0.16;
-      this.nitroText.setText('ГОТОВО!').setColor('#7dd3fc');
+      this.nitroText.setText(this.isMobileUi ? 'ЖМИ!' : 'ГОТОВО!').setColor('#7dd3fc');
       this.nitroPctText.setText('100%').setColor('#7dd3fc');
       this.nitroBarFill.setDisplaySize(innerBarW, innerBarH).setFillStyle(0x38bdf8).setAlpha(readyGlow);
       this.nitroCardBg.setStrokeStyle(2, 0x38bdf8, readyGlow);
