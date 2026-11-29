@@ -273,6 +273,25 @@ function makeEffectTextures(scene: Phaser.Scene): void {
     g.generateTexture('brake-glow', 36, 24);
     g.destroy();
   }
+
+  if (!scene.textures.exists('turn-signal')) {
+    const size = 24;
+    const c = size / 2;
+    const g = scene.make.graphics({}, false);
+
+    // Янтарный поворотник: мягкое свечение + контрастная окантовка + яркая лампа (видно на любой машине)
+    g.fillStyle(0xff8800, 0.3);
+    g.fillCircle(c, c, 11);
+    g.fillStyle(0xb45309, 0.72);
+    g.fillCircle(c, c, 6);
+    g.fillStyle(0xffb703, 0.96);
+    g.fillCircle(c, c, 4.5);
+    g.fillStyle(0xfff7cc, 1);
+    g.fillCircle(c, c, 2.2);
+
+    g.generateTexture('turn-signal', size, size);
+    g.destroy();
+  }
 }
 
 /** Клетчатая полоса финиша с чёткой контрастной окантовкой. */

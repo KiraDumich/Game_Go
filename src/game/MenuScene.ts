@@ -115,6 +115,7 @@ export class MenuScene extends Phaser.Scene {
   private unsubAuth?: () => void;
   private closeNicknameModal?: () => void;
   private isNicknameOpen = false;
+  private blockMenuInputUntil = 0;
 
   private overlay?: Phaser.GameObjects.Container;
   private leaderboardGroup?: Phaser.GameObjects.Container;
@@ -203,6 +204,7 @@ export class MenuScene extends Phaser.Scene {
     this.overlay = undefined;
     this.levelRecordTexts = [];
     this.isNicknameOpen = false;
+    this.blockMenuInputUntil = 0;
     this.sandboxSpeed = 120;
     this.sandboxNitroUntil = 0;
     this.sandboxNitroReadyAt = 0;
@@ -243,6 +245,7 @@ export class MenuScene extends Phaser.Scene {
       this.closeNicknameModal?.();
       this.closeNicknameModal = undefined;
       this.isNicknameOpen = false;
+      this.input.enabled = true;
       if (this.input.keyboard) {
         this.input.keyboard.enabled = true;
         this.input.keyboard.enableGlobalCapture();
@@ -273,6 +276,7 @@ export class MenuScene extends Phaser.Scene {
   private openNicknamePrompt(allowCancel: boolean): void {
     if (this.isNicknameOpen) return;
     this.isNicknameOpen = true;
+    this.input.enabled = false;
     if (this.input.keyboard) {
       this.input.keyboard.enabled = false;
       this.input.keyboard.disableGlobalCapture();
@@ -296,10 +300,21 @@ export class MenuScene extends Phaser.Scene {
   private finishNicknamePrompt(): void {
     this.isNicknameOpen = false;
     this.closeNicknameModal = undefined;
-    if (this.input.keyboard) {
-      this.input.keyboard.enabled = true;
-      this.input.keyboard.enableGlobalCapture();
-    }
+    // Короткий защитный интервал после закрытия HTML-модалки, чтобы клик/тап по «ВОЙТИ В ИГРУ»
+    // никогда не пробивался на карточку 2-го уровня под кнопкой
+    this.blockMenuInputUntil = this.time.now + 280;
+    this.time.delayedCall(220, () => {
+      if (!this.scene.isActive() || this.isNicknameOpen) return;
+      this.input.enabled = true;
+      if (this.input.keyboard) {
+        this.input.keyboard.enabled = true;
+        this.input.keyboard.enableGlobalCapture();
+      }
+    });
+  }
+
+  private isMenuInputBlocked(): boolean {
+    return this.isNicknameOpen || this.time.now < this.blockMenuInputUntil;
   }
 
   // --- Фон и заголовок ---
@@ -1950,6 +1965,7 @@ export class MenuScene extends Phaser.Scene {
   }
 
   private openOverlay(tab: OverlayTab): void {
+    if (this.isMenuInputBlocked()) return;
     this.activeTab = tab;
     this.overlay?.setVisible(true);
     this.leaderboardGroup?.setVisible(tab === 'leaderboard');
@@ -2070,12 +2086,14 @@ export class MenuScene extends Phaser.Scene {
   }
 
   private startLevel(levelIndex: number): void {
+    if (this.isMenuInputBlocked()) return;
     this.registry.set('carId', this.selectedCar.id);
     this.registry.set('nickname', this.playerNickname);
     this.scene.start('GameScene', { levelIndex, totalTime: 0 });
   }
 
   private openGarage(): void {
+    if (this.isMenuInputBlocked()) return;
     this.scene.start('ShopScene');
   }
 }

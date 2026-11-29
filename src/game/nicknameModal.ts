@@ -102,19 +102,42 @@ export function showNicknameModal(options: NicknameModalOptions): () => void {
     options.onCancel?.();
   };
 
+  const stopLeak = (event: Event) => {
+    event.stopPropagation();
+  };
+  for (const eventName of [
+    'pointerdown',
+    'pointerup',
+    'mousedown',
+    'mouseup',
+    'touchstart',
+    'touchend',
+    'click',
+    'keydown',
+    'keyup',
+  ]) {
+    overlay.addEventListener(eventName, stopLeak);
+  }
+
   const onWindowKeyDown = (event: KeyboardEvent) => {
     if (event.key === 'Escape' && options.allowCancel) {
       event.preventDefault();
+      event.stopPropagation();
       handleCancel();
     }
   };
 
   input.addEventListener('input', updateCounter);
-  cancelBtn?.addEventListener('click', handleCancel);
+  cancelBtn?.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    handleCancel();
+  });
   window.addEventListener('keydown', onWindowKeyDown);
 
   card.addEventListener('submit', (event) => {
     event.preventDefault();
+    event.stopPropagation();
     const clean = sanitizeNickname(input.value);
     if (clean.length === 0) {
       errorText.textContent = `Введи ник от 1 до ${MAX_NICKNAME_LENGTH} символов`;

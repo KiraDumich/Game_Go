@@ -15,16 +15,27 @@ export const DESKTOP_WIDTH = 960;
 export const DESKTOP_HEIGHT = 640;
 export const MOBILE_PORTRAIT_WIDTH = 540;
 
+const MOBILE_UA_RE = /Android|iPhone|iPad|iPod|Mobile|IEMobile|Opera Mini/i;
+
+/**
+ * Определяет именно телефон или планшет, а не ноутбук/ПК
+ * (даже если игра открыта на ноутбуке в узком окне превью или на ноутбуке с тачскрином).
+ */
 export function isTouchDevice(): boolean {
   if (typeof window === 'undefined') return false;
-  return (
-    'ontouchstart' in window ||
-    navigator.maxTouchPoints > 0 ||
-    window.matchMedia('(pointer: coarse)').matches
-  );
+  const ua = navigator.userAgent || '';
+  const isMobileUa = MOBILE_UA_RE.test(ua);
+  // iPadOS в режиме «Настольный веб-сайт» маскируется под Mac, но имеет мультитач
+  const isIpadDesktopMode = /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1;
+  const coarseOnly =
+    window.matchMedia('(pointer: coarse)').matches &&
+    window.matchMedia('(hover: none)').matches &&
+    !window.matchMedia('(any-pointer: fine)').matches;
+
+  return isMobileUa || isIpadDesktopMode || coarseOnly;
 }
 
-/** Вычисляет оптимальный логический размер сцены под текущее окно/телефон. */
+/** Вычисляет логический размер сцены: на ноутбуке/ПК всегда горизонтальный 960×640, на телефоне — на весь экран. */
 export function computeViewportProfile(): ViewportProfile {
   if (typeof window === 'undefined') {
     return {
@@ -38,39 +49,40 @@ export function computeViewportProfile(): ViewportProfile {
 
   const vw = Math.max(320, window.innerWidth);
   const vh = Math.max(320, window.innerHeight);
-  const touch = isTouchDevice();
+  const mobile = isTouchDevice();
   const isPortrait = vh > vw;
 
-  // Портретный телефон или узкое окно (< 820px) — полноценный вертикальный мобильный интерфейс
-  if (isPortrait && (vw < 860 || touch)) {
+  // Вертикальный телефон — полноэкранная портретная мобильная вёрстка
+  if (mobile && isPortrait) {
     const rawHeight = Math.round(MOBILE_PORTRAIT_WIDTH * (vh / vw));
     const height = Math.max(820, Math.min(1180, rawHeight));
     return {
       width: MOBILE_PORTRAIT_WIDTH,
       height,
-      isTouch: touch,
+      isTouch: true,
       isMobileUi: true,
       isPortrait: true,
     };
   }
 
-  // Альбомный телефон (сенсорный или низкий экран < 540px) — широкоформатный полноэкранный мобильный HUD
-  if ((touch && vw < 1180) || vh < 540) {
+  // Горизонтальный телефон — широкоформатный мобильный HUD с педалями и джойстиком
+  if (mobile) {
     const rawWidth = Math.round(DESKTOP_HEIGHT * (vw / vh));
-    const width = Math.max(960, Math.min(1240, rawWidth));
+    const width = Math.max(DESKTOP_WIDTH, Math.min(1240, rawWidth));
     return {
       width,
       height: DESKTOP_HEIGHT,
-      isTouch: touch,
+      isTouch: true,
       isMobileUi: true,
       isPortrait: false,
     };
   }
 
+  // Ноутбук / ПК: всегда классическое горизонтальное прямоугольное окно 960×640
   return {
     width: DESKTOP_WIDTH,
     height: DESKTOP_HEIGHT,
-    isTouch: touch,
+    isTouch: false,
     isMobileUi: false,
     isPortrait: false,
   };
@@ -79,8 +91,7 @@ export function computeViewportProfile(): ViewportProfile {
 /** Проверяет, работает ли текущая сцена в мобильном режиме (джойстик + педали + мобильная вёрстка). */
 export function isMobileScene(scene: { scale: { width: number; height: number } }): boolean {
   if (scene.scale.width < 700) return true;
-  if (typeof window === 'undefined') return false;
-  return isTouchDevice() || window.innerHeight < 540 || window.innerWidth < 860;
+  return computeViewportProfile().isMobileUi;
 }
 
 export function isPortraitScene(scene: { scale: { width: number; height: number } }): boolean {

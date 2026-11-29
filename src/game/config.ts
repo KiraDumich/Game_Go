@@ -30,15 +30,20 @@ export function createGame(parent: string): Phaser.Game {
   // Адаптация при повороте телефона или изменении размера окна
   let currentWidth = initial.width;
   let currentHeight = initial.height;
+  let currentMobile = initial.isMobileUi;
   let resizeTimer: number | undefined;
 
   const handleResize = (): void => {
     window.clearTimeout(resizeTimer);
     resizeTimer = window.setTimeout(() => {
+      if (document.querySelector('.nick-overlay')) return;
       const next = computeViewportProfile();
-      if (Math.abs(next.width - currentWidth) < 24 && Math.abs(next.height - currentHeight) < 24) return;
+      const sizeChanged =
+        Math.abs(next.width - currentWidth) >= 24 || Math.abs(next.height - currentHeight) >= 24;
+      if (!sizeChanged && next.isMobileUi === currentMobile) return;
       currentWidth = next.width;
       currentHeight = next.height;
+      currentMobile = next.isMobileUi;
       game.scale.resize(next.width, next.height);
 
       // Пересобираем активную сцену под новую ориентацию (портрет ↔ альбом ↔ ПК)

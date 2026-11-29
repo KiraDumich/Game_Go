@@ -33,23 +33,24 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 12px;
+  background: #111827;
 }
 
 #game {
   position: relative;
-  width: min(100%, 960px);
-  height: min(100%, 640px);
+  width: 100%;
+  height: 100%;
   min-height: 240px;
-  border-radius: 12px;
   overflow: hidden;
-  box-shadow: 0 12px 48px rgb(0 0 0 / 35%);
   touch-action: none;
 }
 
 canvas {
   display: block;
   touch-action: none;
+  border-radius: 10px;
+  box-shadow: 0 12px 48px rgb(0 0 0 / 45%);
   /*
    * Phaser с pixelArt ставит холсту image-rendering: pixelated. При масштабе экрана
    * не кратном 1 (например, 125% в Windows) браузер дублирует каждую 4-ю строку пикселей,
@@ -193,7 +194,7 @@ canvas {
 }
 
 /* --- Мобильная адаптация: игра заполняет весь экран телефона --- */
-@media (max-width: 960px), (max-height: 540px), (pointer: coarse) {
+@media (pointer: coarse) and (hover: none) {
   #app {
     padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
       env(safe-area-inset-left, 0px);
@@ -203,6 +204,11 @@ canvas {
   #game {
     width: 100%;
     height: 100%;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  canvas {
     border-radius: 0;
     box-shadow: none;
   }

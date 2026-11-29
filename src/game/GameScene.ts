@@ -52,14 +52,20 @@ const SPAWN_Y = -80;
 const FREE_LANE_ZONE_Y = 120; // полоса считается занятой, если там есть препятствие выше этой линии
 const DESPAWN_MARGIN = 200;
 const DECAL_EDGE_MARGIN = 16; // детали асфальта не заходят на бордюр, px
-const TRAFFIC_LOOKAHEAD_PX = 210; // на каком расстоянии машина трафика замечает помеху впереди
+const TRAFFIC_LOOKAHEAD_PX = 380; // на каком расстоянии машина трафика замечает препятствие (успевает помигать и уйти в движении)
+const TRAFFIC_EMERGENCY_BRAKE_GAP_PX = 42; // притормаживаем только если не успеваем уйти и до препятствия осталось совсем мало
 const TRAFFIC_MIN_GAP_PX = 16; // минимальный зазор до препятствия, ближе которого машина не едет
 const TRAFFIC_SIDE_CLEARANCE_PX = 10; // боковой запас при проверке перекрытия по X
-const TRAFFIC_STEER_SPEED = 220; // скорость перестроения машин трафика, px/с
-const TRAFFIC_BRAKE_ACCEL = 520; // торможение трафика перед препятствием, px/с²
+const TRAFFIC_SIGNAL_LEAD_SEC = 0.36; // сколько секунд мигает поворотник до начала перестроения в движении
+const TRAFFIC_BLINK_INTERVAL_SEC = 0.14; // период мигания поворотника (вкл/выкл), с
+const TRAFFIC_STEER_SPEED = 145; // плавная скорость перестроения в движении, px/с
+const TRAFFIC_STEER_ACCEL = 420; // плавный набор и сброс боковой скорости при перестроении, px/с²
+const TRAFFIC_SLOWDOWN_DIST_PX = 34; // расстояние до целевой полосы, на котором манёвр мягко замедляется, px
+const TRAFFIC_MIN_LANE_CHANGE_PX = 10; // минимальное смещение, ради которого включается перестроение, px
+const TRAFFIC_BRAKE_ACCEL = 520; // торможение трафика, если полоса объезда занята или впереди другая машина, px/с²
 const TRAFFIC_RESUME_ACCEL = 220; // возврат трафика к обычной скорости, когда путь свободен, px/с²
-const TRAFFIC_TILT_DEG = 6; // лёгкий наклон кузова машины трафика при перестроении
-const TRAFFIC_LANE_CHECK_Y = 140; // вертикальный запас безопасности при выборе полосы объезда, px
+const TRAFFIC_TILT_DEG = 5; // мягкий наклон кузова машины трафика при перестроении
+const TRAFFIC_LANE_CHECK_Y = 170; // вертикальный запас безопасности при выборе полосы объезда, px
 
 // --- Визуальные эффекты и фары ---
 const SHADOW_OFFSET_X = 5;
@@ -100,7 +106,12 @@ type Obstacle = {
   baseSpeed?: number; // крейсерская скорость машины трафика (чтобы снова разогнаться после торможения)
   isCar?: boolean; // машина трафика (может перестраиваться и тормозить перед помехами)
   isOncoming?: boolean; // встречная машина (едет по левым полосам)
-  targetX?: number; // целевая координата X при перестроении/объезде
+  targetX?: number; // целевая координата X при перестроении/объезде препятствия
+  lateralSpeed?: number; // текущая боковая скорость для плавного перестроения, px/с
+  signalDir?: -1 | 1; // сторона мигающего поворотника (-1 влево, +1 вправо)
+  signalDelayLeft?: number; // пауза мигания поворотником до начала манёвра, с
+  signalBlinkElapsed?: number; // таймер мигания поворотника, с
+  signalSprites?: Phaser.GameObjects.Image[]; // передний и задний янтарные поворотники на стороне манёвра
   fixed?: boolean; // тяжёлое (барьер, техника, рабочий): не отлетает от удара
   decor?: boolean; // только картинка (разрытый асфальт): не сталкивается
 };
@@ -1720,6 +1731,9 @@ export class GameScene extends Phaser.Scene {
           light.sprite.setPosition(obstacle.sprite.x + light.offsetX, obstacle.sprite.y + light.offsetY);
         }
       }
+      if (obstacle.signalSprites) {
+        this.syncTrafficSignals(obstacle);
+      }
     }
 
     // убираем всё, что уехало за экран. Сверху уезжают только машины быстрее игрока:
@@ -1733,6 +1747,7 @@ export class GameScene extends Phaser.Scene {
         if (obstacle.lights) {
           for (const light of obstacle.lights) light.sprite.destroy();
         }
+        this.destroyTrafficSignals(obstacle);
       }
       return !isGone;
     });
@@ -2028,25 +2043,18 @@ export class GameScene extends Phaser.Scene {
     }
 
     this.closedLane = lane;
-    this.moveTrafficOutOfLane(lane, detourRight ? lane + 1 : lane - 1);
   }
 
-  /** Попутные машины в перекрытой полосе перестраиваются в полосу объезда, а не едут сквозь технику. */
-  private moveTrafficOutOfLane(lane: number, detourLane: number): void {
-    const laneX = this.laneCenter(lane);
-    const targetX = this.laneCenter(detourLane);
-    for (const obstacle of this.obstacles) {
-      if (!obstacle.isCar || obstacle.isOncoming) continue;
-      if (Math.abs(obstacle.sprite.x - laneX) >= this.laneWidth * 0.75) continue;
-      obstacle.targetX = targetX;
-    }
-  }
+  // --- Поведение трафика: плавный объезд препятствий с поворотником ---
 
-  // --- Поведение трафика: объезд конусов, ремонта и более медленных машин ---
+  /** Истинно для дорожных препятствий (конусы, барьеры, техника), из-за которых машине действительно нужно перестроиться. */
+  private isRoadObstacle(obstacle: Obstacle): boolean {
+    return !obstacle.isCar && !obstacle.decor;
+  }
 
   /**
-   * Машины-препятствия замечают помехи на своей траектории (конусы, барьеры, другие машины),
-   * плавно перестраиваются в свободную полосу своей стороны дороги или притормаживают за помехой.
+   * Машины трафика перестраиваются ТОЛЬКО если впереди стоит препятствие (конус, ремонт/барьер).
+   * Перед перестроением включают мигающий поворотник, а если впереди другая машина — просто держат дистанцию в своей полосе.
    */
   private updateTrafficAvoidance(seconds: number): void {
     for (const car of this.obstacles) {
@@ -2057,26 +2065,49 @@ export class GameScene extends Phaser.Scene {
 
       if (ahead) {
         const isOncoming = Boolean(car.isOncoming);
-        const alreadyDodging =
+        const isObstacleAhead = this.isRoadObstacle(ahead.obstacle);
+        let isDodgingAroundObstacle =
+          isObstacleAhead &&
           car.targetX !== undefined &&
           Math.abs(car.targetX - ahead.obstacle.sprite.x) >
             (car.sprite.displayWidth + ahead.obstacle.sprite.displayWidth) / 2 + TRAFFIC_SIDE_CLEARANCE_PX;
 
-        if (!alreadyDodging) {
+        // Перестраиваемся только из-за реального препятствия (конус, дорожные работы), а не ради обгона других машин
+        if (isObstacleAhead && !isDodgingAroundObstacle) {
           const safeX = this.findSafeDetourX(car, ahead.obstacle);
-          if (safeX !== undefined) car.targetX = safeX;
+          if (safeX !== undefined && Math.abs(safeX - car.sprite.x) >= TRAFFIC_MIN_LANE_CHANGE_PX) {
+            this.startTrafficLaneChange(car, safeX);
+            isDodgingAroundObstacle = true;
+          }
         }
 
-        // Пока путь спереди ещё перекрыт — плавно снижаем скорость до скорости помехи
-        const targetSpeed = isOncoming ? Math.min(0, ahead.obstacle.speed) : Math.max(0, ahead.obstacle.speed);
-        const isClosing = isOncoming ? car.speed < targetSpeed : car.speed > targetSpeed;
-        if (isClosing) {
-          const brakeStep = TRAFFIC_BRAKE_ACCEL * seconds;
-          car.speed = isOncoming
-            ? Math.min(targetSpeed, car.speed + brakeStep)
-            : Math.max(targetSpeed, car.speed - brakeStep);
+        // Если машина уже уходит в свободную полосу и впереди есть запас — едем без торможения (перестроение в движении).
+        // Тормозим только за другой машиной, если соседние полосы заняты, или при опасном сближении с препятствием.
+        const shouldBrake = !isDodgingAroundObstacle || ahead.gap < TRAFFIC_EMERGENCY_BRAKE_GAP_PX;
+        if (shouldBrake) {
+          const targetSpeed = isOncoming ? Math.min(0, ahead.obstacle.speed) : Math.max(0, ahead.obstacle.speed);
+          const isClosing = isOncoming ? car.speed < targetSpeed : car.speed > targetSpeed;
+          if (isClosing) {
+            const brakeStep = TRAFFIC_BRAKE_ACCEL * seconds;
+            car.speed = isOncoming
+              ? Math.min(targetSpeed, car.speed + brakeStep)
+              : Math.max(targetSpeed, car.speed - brakeStep);
+          }
+        } else {
+          // Сохраняем крейсерскую скорость во время перестроения в движении
+          const accelStep = TRAFFIC_RESUME_ACCEL * seconds;
+          if (isOncoming) {
+            car.speed = Math.max(baseSpeed, car.speed - accelStep);
+          } else {
+            car.speed = Math.min(baseSpeed, car.speed + accelStep);
+          }
         }
       } else {
+        // Если препятствие исчезло ещё до начала манёвра (например, игрок сбил конус) — отменяем перестроение
+        if (car.targetX !== undefined && (car.signalDelayLeft ?? 0) > 0) {
+          this.clearTrafficLaneChange(car);
+        }
+
         // Путь свободен — плавно возвращаем машине её крейсерскую скорость
         const accelStep = TRAFFIC_RESUME_ACCEL * seconds;
         if (car.isOncoming) {
@@ -2174,30 +2205,129 @@ export class GameScene extends Phaser.Scene {
     return true;
   }
 
-  /** Плавно ведёт машину трафика к targetX с лёгким наклоном кузова (не задевая соседей сбоку). */
+  /** Назначает перестроение: сначала включает мигающий поворотник, а сам манёвр начнётся после паузы. */
+  private startTrafficLaneChange(car: Obstacle, targetX: number): void {
+    const dir: -1 | 1 = targetX < car.sprite.x ? -1 : 1;
+    const sameDirection = car.signalDir === dir && car.targetX !== undefined;
+
+    car.targetX = targetX;
+    car.signalDir = dir;
+    if (!sameDirection) {
+      car.signalDelayLeft = TRAFFIC_SIGNAL_LEAD_SEC;
+      car.signalBlinkElapsed = 0;
+    }
+
+    if (!car.signalSprites) {
+      car.signalSprites = [
+        this.add.image(car.sprite.x, car.sprite.y, 'turn-signal').setDepth(2.45),
+        this.add.image(car.sprite.x, car.sprite.y, 'turn-signal').setDepth(2.45),
+      ];
+    }
+    this.syncTrafficSignals(car);
+  }
+
+  /** Завершает или отменяет перестроение и гасит поворотники машины. */
+  private clearTrafficLaneChange(car: Obstacle): void {
+    car.targetX = undefined;
+    car.signalDir = undefined;
+    car.signalDelayLeft = 0;
+    car.signalBlinkElapsed = 0;
+    this.destroyTrafficSignals(car);
+  }
+
+  private destroyTrafficSignals(car: Obstacle): void {
+    if (!car.signalSprites) return;
+    for (const sprite of car.signalSprites) sprite.destroy();
+    car.signalSprites = undefined;
+  }
+
+  /** Синхронизирует позиции и мигание переднего и заднего поворотников на нужной стороне кузова. */
+  private syncTrafficSignals(car: Obstacle): void {
+    const sprites = car.signalSprites;
+    const dir = car.signalDir;
+    if (!sprites || !dir) return;
+
+    const blinkOn = Math.floor((car.signalBlinkElapsed ?? 0) / TRAFFIC_BLINK_INTERVAL_SEC) % 2 === 0;
+    const rad = Phaser.Math.DegToRad(car.sprite.angle);
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const sideX = dir * car.sprite.displayWidth * 0.45;
+    const cornerY = car.sprite.displayHeight * 0.38;
+
+    const offsets: Array<[number, number]> = [
+      [sideX, -cornerY],
+      [sideX, cornerY],
+    ];
+    for (let i = 0; i < sprites.length; i++) {
+      const sprite = sprites[i]!;
+      const [ox, oy] = offsets[i]!;
+      sprite
+        .setPosition(car.sprite.x + ox * cos - oy * sin, car.sprite.y + ox * sin + oy * cos)
+        .setVisible(blinkOn);
+    }
+  }
+
+  /**
+   * Плавно перестраивает машину к targetX:
+   * сначала держит полосу и мигает поворотником, затем мягко ускоряется и замедляется при входе в полосу.
+   */
   private steerTrafficCar(car: Obstacle, seconds: number): void {
     if (car.targetX === undefined) {
-      car.sprite.angle = Phaser.Math.Linear(car.sprite.angle, 0, Math.min(1, seconds * 12));
+      car.lateralSpeed = Phaser.Math.Linear(car.lateralSpeed ?? 0, 0, Math.min(1, seconds * 12));
+      car.sprite.angle = Phaser.Math.Linear(car.sprite.angle, 0, Math.min(1, seconds * 10));
       return;
     }
 
+    car.signalBlinkElapsed = (car.signalBlinkElapsed ?? 0) + seconds;
+
+    // 1. Фаза предупреждения: поворотник уже мигает, но машина ещё не дёргается в сторону
+    if ((car.signalDelayLeft ?? 0) > 0) {
+      car.signalDelayLeft = Math.max(0, (car.signalDelayLeft ?? 0) - seconds);
+      car.lateralSpeed = Phaser.Math.Linear(car.lateralSpeed ?? 0, 0, Math.min(1, seconds * 12));
+      car.sprite.angle = Phaser.Math.Linear(car.sprite.angle, 0, Math.min(1, seconds * 10));
+      return;
+    }
+
+    // 2. Плавный боковой манёвр с мягким разгоном и торможением у целевой полосы
     const diff = car.targetX - car.sprite.x;
-    const step = TRAFFIC_STEER_SPEED * seconds;
-    const reached = Math.abs(diff) <= step;
-    const nextX = reached ? car.targetX : car.sprite.x + Math.sign(diff) * step;
+    const absDiff = Math.abs(diff);
+    if (absDiff <= 1) {
+      car.sprite.x = car.targetX;
+      car.lateralSpeed = 0;
+      this.clearTrafficLaneChange(car);
+      return;
+    }
+
+    const dir = Math.sign(diff);
+    const speedFactor = Math.min(1, Math.max(0.28, absDiff / TRAFFIC_SLOWDOWN_DIST_PX));
+    const desiredLateral = dir * TRAFFIC_STEER_SPEED * speedFactor;
+    const currentLateral = car.lateralSpeed ?? 0;
+    const maxDelta = TRAFFIC_STEER_ACCEL * seconds;
+    const nextLateral =
+      Math.abs(desiredLateral - currentLateral) <= maxDelta
+        ? desiredLateral
+        : currentLateral + Math.sign(desiredLateral - currentLateral) * maxDelta;
+
+    const move = nextLateral * seconds;
+    const reached = Math.abs(move) >= absDiff && Math.sign(move) === dir;
+    const nextX = reached ? car.targetX : car.sprite.x + move;
 
     if (!this.isSideMoveClear(car, nextX)) {
-      car.sprite.angle = Phaser.Math.Linear(car.sprite.angle, 0, Math.min(1, seconds * 12));
+      car.lateralSpeed = Phaser.Math.Linear(currentLateral, 0, Math.min(1, seconds * 14));
+      car.sprite.angle = Phaser.Math.Linear(car.sprite.angle, 0, Math.min(1, seconds * 10));
       return;
     }
 
+    car.lateralSpeed = nextLateral;
     car.sprite.x = nextX;
+
     if (reached) {
-      car.targetX = undefined;
-      car.sprite.angle = 0;
+      car.lateralSpeed = 0;
+      this.clearTrafficLaneChange(car);
     } else {
-      const dir = Math.sign(diff);
-      car.sprite.angle = dir * (car.isOncoming ? -TRAFFIC_TILT_DEG : TRAFFIC_TILT_DEG);
+      const tiltRatio = Phaser.Math.Clamp(nextLateral / TRAFFIC_STEER_SPEED, -1, 1);
+      const targetAngle = tiltRatio * (car.isOncoming ? -TRAFFIC_TILT_DEG : TRAFFIC_TILT_DEG);
+      car.sprite.angle = Phaser.Math.Linear(car.sprite.angle, targetAngle, Math.min(1, seconds * 10));
     }
   }
 
@@ -2327,6 +2457,7 @@ export class GameScene extends Phaser.Scene {
     if (obstacle.lights) {
       for (const light of obstacle.lights) light.sprite.destroy();
     }
+    this.destroyTrafficSignals(obstacle);
     const side = obstacle.sprite.x < this.player.x ? -1 : 1;
     this.tweens.add({
       targets: obstacle.sprite,
