@@ -1,3 +1,4 @@
+import Phaser from 'phaser';
 import honoSelectUrl from '../assets/cars/car_hono_select.png';
 import honoTopUrl from '../assets/cars/car_hono_top.png';
 import kazeSelectUrl from '../assets/cars/car_kaze_select.png';
@@ -96,5 +97,17 @@ export function saveSelectedCarId(id: string): void {
     localStorage.setItem(SELECTED_CAR_STORAGE_KEY, id);
   } catch {
     // без localStorage выбор просто не сохранится между перезагрузками
+  }
+}
+
+/** Загружает спрайты машин, если они ещё не загружены в кэш текстур Phaser. */
+export function loadCarAssets(scene: Phaser.Scene): void {
+  for (const car of CARS) {
+    if (car.topUrl && !scene.textures.exists(car.topKey)) {
+      scene.load.image(car.topKey, car.topUrl);
+    }
+    if (car.selectKey && car.selectUrl && !scene.textures.exists(car.selectKey)) {
+      scene.load.image(car.selectKey, car.selectUrl);
+    }
   }
 }

@@ -1,9 +1,21 @@
 import Phaser from 'phaser';
 import { loadBuildingAssets, pickBuildingKey, type BuildingSet } from './buildings';
-import { findCar } from './cars';
+import { findCar, loadCarAssets, loadSelectedCarId } from './cars';
+import { DISPLAY_FONT, UI_FONT, UI_FONT_REGULAR } from './fonts';
+import { signInWithGoogle } from './firebase';
 import { loadRoadDecalAssets, pickRoadDecalKey } from './roadDecals';
 import { GAME_CONFIG } from './gameConfig';
-import { LEVELS, PHASE_2_ROAD_TINT, withPhase2, type LevelConfig } from './levels';
+import {
+  DEFAULT_NICKNAME,
+  formatTime,
+  getLevelBestTime,
+  getLevelLeaderboard,
+  loadNickname,
+  submitOnlineLevelResult,
+  type RecordResult,
+} from './leaderboard';
+import { LEVELS, MAX_NITRO_SPEED_PX, MAX_PLAYER_SPEED_PX, PHASE_2_ROAD_TINT, withPhase2, type LevelConfig } from './levels';
+import { isMobileScene, isPortraitScene } from './mobileControls';
 import {
   TRAFFIC_COLORS,
   carTextureKey,
@@ -21,27 +33,71 @@ const LANE_COUNT = 4;
 // Здесь только раскладка экрана и технические значения.
 
 // --- Игрок ---
-const PLAYER_Y_FROM_BOTTOM = 110; // машина игрока стоит внизу экрана
+const PLAYER_Y_FROM_BOTTOM = 110; // машина игрока стоит внизу экрана (ПК и альбомный режим)
+const PLAYER_Y_FROM_BOTTOM_PORTRAIT = 288; // на портретном телефоне — выше педалей и джойстика
 const STEER_TILT_DEG = 10; // наклон машины при повороте
-const SPEED_TO_KMH = 0.4; // перевод скорости в «км/ч» для HUD
+const JOYSTICK_RADIUS = 56; // максимальный ход ручки джойстика влево/вправо, px
+const JOYSTICK_DEADZONE = 0.08; // мёртвая зона в центре джойстика
+const JOYSTICK_STEER_MULTIPLIER = 1.2; // чуть более отзывчивый руль на джойстике
 
 // --- Препятствия ---
 const SPAWN_Y = -80;
 const FREE_LANE_ZONE_Y = 120; // полоса считается занятой, если там есть препятствие выше этой линии
 const DESPAWN_MARGIN = 200;
 const DECAL_EDGE_MARGIN = 16; // детали асфальта не заходят на бордюр, px
-const DETOUR_MS = 1200; // за сколько попутная машина перестраивается из перекрытой полосы
+const TRAFFIC_LOOKAHEAD_PX = 210; // на каком расстоянии машина трафика замечает помеху впереди
+const TRAFFIC_MIN_GAP_PX = 16; // минимальный зазор до препятствия, ближе которого машина не едет
+const TRAFFIC_SIDE_CLEARANCE_PX = 10; // боковой запас при проверке перекрытия по X
+const TRAFFIC_STEER_SPEED = 220; // скорость перестроения машин трафика, px/с
+const TRAFFIC_BRAKE_ACCEL = 520; // торможение трафика перед препятствием, px/с²
+const TRAFFIC_RESUME_ACCEL = 220; // возврат трафика к обычной скорости, когда путь свободен, px/с²
+const TRAFFIC_TILT_DEG = 6; // лёгкий наклон кузова машины трафика при перестроении
+const TRAFFIC_LANE_CHECK_Y = 140; // вертикальный запас безопасности при выборе полосы объезда, px
+
+// --- Визуальные эффекты и фары ---
+const SHADOW_OFFSET_X = 5;
+const SHADOW_OFFSET_Y = 7;
+const HEADLIGHT_DAY_ALPHA = 0.34;
+const HEADLIGHT_PHASE2_ALPHA = 0.82;
+const HEADLIGHT_FLARE_DAY_ALPHA = 0.65;
+const HEADLIGHT_FLARE_PHASE2_ALPHA = 1;
+const HEADLIGHT_TOE_OUT_DEG = 2.5; // лёгкое расхождение левого и правого луча фар
+const ONCOMING_BEAM_DAY_ALPHA = 0.24;
+const ONCOMING_BEAM_PHASE2_ALPHA = 0.65;
+const TRAFFIC_BEAM_DAY_ALPHA = 0.14;
+const TRAFFIC_BEAM_PHASE2_ALPHA = 0.45;
+const TRAFFIC_FLARE_DAY_ALPHA = 0.65;
+const TRAFFIC_FLARE_PHASE2_ALPHA = 1;
+const TRAFFIC_TAIL_DAY_ALPHA = 0.28;
+const TRAFFIC_TAIL_PHASE2_ALPHA = 0.62;
+const SPEED_LINE_COUNT = 10;
+const NITRO_BAR_WIDTH = 172;
+const NITRO_BAR_HEIGHT = 18;
+const SPEED_BAR_WIDTH = 172;
 
 type ObstacleSprite = Phaser.GameObjects.Image | Phaser.GameObjects.Sprite;
 
+type TrafficLight = {
+  sprite: Phaser.GameObjects.Image;
+  offsetX: number;
+  offsetY: number;
+  kind: 'oncomingBeam' | 'trafficBeam' | 'flare' | 'tail';
+};
+
 type Obstacle = {
   sprite: ObstacleSprite;
+  shadow?: Phaser.GameObjects.Image; // мягкая тень под машинами соперников
+  lights?: TrafficLight[]; // фары и габариты машин трафика
   speed: number; // своя скорость вперёд; 0 — конус, < 0 — встречная машина
+  baseSpeed?: number; // крейсерская скорость машины трафика (чтобы снова разогнаться после торможения)
+  isCar?: boolean; // машина трафика (может перестраиваться и тормозить перед помехами)
+  isOncoming?: boolean; // встречная машина (едет по левым полосам)
+  targetX?: number; // целевая координата X при перестроении/объезде
   fixed?: boolean; // тяжёлое (барьер, техника, рабочий): не отлетает от удара
   decor?: boolean; // только картинка (разрытый асфальт): не сталкивается
 };
 
-type RaceState = 'tutorial' | 'countdown' | 'racing' | 'paused' | 'crashed' | 'finished';
+type RaceState = 'tutorial' | 'countdown' | 'racing' | 'paused' | 'help' | 'crashed' | 'finished';
 
 const TUTORIAL_ICON_SPACING = 150; // расстояние между картинками в подсказке, px
 
@@ -54,12 +110,10 @@ export type RunData = {
 /** Начало новой игры: первый уровень, время с нуля. Используют гараж и рестарт после победы. */
 export const NEW_RUN: RunData = { levelIndex: 0, totalTime: 0 };
 
-const FONT = { fontFamily: '"Courier New", monospace', fontStyle: 'bold' };
-
 /**
  * «Пиксельные гонки»: вид сверху, едем по трассе и объезжаем конусы и машины.
- * ↑ — газ, ↓ — тормоз, ←/→ — руль, Space — нитро, P — пауза.
- * 3 уровня (на 3-м — дорожные работы), 3 жизни на уровень, R — заново, M — гараж (выбор машины).
+ * ↑ — газ, ↓ — тормоз, ←/→ — руль, Space — нитро, Esc — пауза.
+ * 3 уровня (на 3-м — дорожные работы), 3 жизни на уровень, R — заново, M — гараж, Q — главное меню.
  */
 export class GameScene extends Phaser.Scene {
   private level!: LevelConfig;
@@ -67,11 +121,20 @@ export class GameScene extends Phaser.Scene {
   private phase: 1 | 2 = 1;
   private levelIndex = 0;
   private totalTime = 0;
-  private bestTimes: number[] = [];
+  private levelBestTime?: number;
   private seenTutorials = new Set<number>(); // подсказка уровня показывается один раз за сессию
 
   private road!: Phaser.GameObjects.TileSprite;
   private player!: Phaser.GameObjects.Image;
+  private playerShadow!: Phaser.GameObjects.Image;
+  private playerLightLeft!: Phaser.GameObjects.Image;
+  private playerLightRight!: Phaser.GameObjects.Image;
+  private playerFlareLeft!: Phaser.GameObjects.Image;
+  private playerFlareRight!: Phaser.GameObjects.Image;
+  private playerBrakeGlow!: Phaser.GameObjects.Image;
+  private nitroFlame!: Phaser.GameObjects.Image;
+  private eveningOverlay!: Phaser.GameObjects.Rectangle;
+  private speedLines: Phaser.GameObjects.Rectangle[] = [];
   private finishLine?: Phaser.GameObjects.Image;
   private obstacles: Obstacle[] = [];
   private scenery: Phaser.GameObjects.Image[] = []; // домики на обочине и детали асфальта: только картинка
@@ -79,6 +142,7 @@ export class GameScene extends Phaser.Scene {
   private buildingGap: number[] = []; // через сколько px над ним появится следующий
   private lastDecal?: Phaser.GameObjects.Image; // самая верхняя деталь на асфальте (лужа, трещина...)
   private decalGap = 0;
+  private nitroSparkAt = 0;
 
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
   private wasd!: Record<'up' | 'down' | 'left' | 'right', Phaser.Input.Keyboard.Key>;
@@ -87,16 +151,51 @@ export class GameScene extends Phaser.Scene {
   private nextKey!: Phaser.Input.Keyboard.Key;
   private garageKey!: Phaser.Input.Keyboard.Key;
   private pauseKey!: Phaser.Input.Keyboard.Key;
+  private helpKey!: Phaser.Input.Keyboard.Key;
+  private menuKey!: Phaser.Input.Keyboard.Key;
 
   private timeText!: Phaser.GameObjects.Text;
+  private recordText!: Phaser.GameObjects.Text;
   private speedText!: Phaser.GameObjects.Text;
+  private speedAccentBar!: Phaser.GameObjects.Rectangle;
+  private speedBarFill!: Phaser.GameObjects.Rectangle;
   private livesText!: Phaser.GameObjects.Text;
+  private nitroCard!: Phaser.GameObjects.Container;
+  private nitroCardBg!: Phaser.GameObjects.Rectangle;
+  private nitroAccentBar!: Phaser.GameObjects.Rectangle;
+  private nitroSpaceBg!: Phaser.GameObjects.Rectangle;
+  private nitroSpaceLabel!: Phaser.GameObjects.Text;
   private nitroText!: Phaser.GameObjects.Text;
+  private nitroPctText!: Phaser.GameObjects.Text;
+  private nitroBarFill!: Phaser.GameObjects.Rectangle;
+  private speedBarWidth = SPEED_BAR_WIDTH;
+  private nitroBarWidth = NITRO_BAR_WIDTH;
+  private nitroBarHeight = NITRO_BAR_HEIGHT;
+  private progressFill!: Phaser.GameObjects.Rectangle;
   private progressMarker!: Phaser.GameObjects.Rectangle;
   private centerText!: Phaser.GameObjects.Text;
+  private finishActionBtn?: Phaser.GameObjects.Text;
+  private resultButtons: Phaser.GameObjects.GameObject[] = [];
   private phaseBanner!: Phaser.GameObjects.Text;
   private pauseOverlay!: Phaser.GameObjects.Container;
+  private helpOverlay!: Phaser.GameObjects.Container;
   private tutorialPanel?: Phaser.GameObjects.Container;
+
+  // Мобильный режим и органы управления (левая рука: газ/тормоз/нитро; правая рука: джойстик)
+  private isMobileUi = false;
+  private isPortrait = false;
+  private gasPointerId: number | null = null;
+  private brakePointerId: number | null = null;
+  private joystickPointerId: number | null = null;
+  private joystickCenterX = 0;
+  private joystickCenterY = 0;
+  private joystickAxis = 0; // -1 (влево) .. 0 .. +1 (вправо)
+  private gasBtnBg?: Phaser.GameObjects.Rectangle;
+  private brakeBtnBg?: Phaser.GameObjects.Rectangle;
+  private joystickKnob?: Phaser.GameObjects.Arc;
+  private joystickKnobRing?: Phaser.GameObjects.Arc;
+  private joystickLeftArrow?: Phaser.GameObjects.Text;
+  private joystickRightArrow?: Phaser.GameObjects.Text;
 
   private state: RaceState = 'countdown';
   private raceStartAt = 0;
@@ -108,8 +207,9 @@ export class GameScene extends Phaser.Scene {
   private invulnerableUntil = 0;
   private nitroUntil = 0;
   private nitroReadyAt = 0;
-  private pausedAt = 0; // момент, когда нажали паузу
-  private stateBeforePause: RaceState = 'racing'; // куда вернуться после паузы
+  private nitroWasReady = true;
+  private pausedAt = 0; // момент, когда нажали паузу или помощь
+  private stateBeforePause: RaceState = 'racing'; // куда вернуться после паузы/помощи
   private nextRoadworks = 0; // какой по счёту участок дорожных работ появится следующим
   private closedLane = -1; // полоса, перекрытая дорожными работами (-1 — нет)
   private closedLaneEnd?: ObstacleSprite; // последний барьер участка: пока он выше экрана, полоса закрыта
@@ -119,6 +219,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   preload(): void {
+    loadCarAssets(this);
     loadRoadworksAssets(this);
     loadBuildingAssets(this);
     loadRoadDecalAssets(this);
@@ -138,9 +239,12 @@ export class GameScene extends Phaser.Scene {
     this.totalTime = data.totalTime ?? 0;
     this.level = LEVELS[this.levelIndex] ?? LEVELS[0]!;
     this.rules = this.level;
+    this.levelBestTime = getLevelBestTime(this.levelIndex);
     this.phase = 1; // каждый уровень начинается с фазы 1, с середины трассы — фаза 2
     this.obstacles = [];
     this.scenery = [];
+    this.speedLines = [];
+    this.nitroSparkAt = 0;
     this.lastDecal = undefined;
     this.decalGap = this.randomDecalGap();
     this.lastBuilding = [undefined, undefined];
@@ -156,10 +260,25 @@ export class GameScene extends Phaser.Scene {
     this.invulnerableUntil = 0;
     this.nitroUntil = 0;
     this.nitroReadyAt = 0;
+    this.nitroWasReady = true;
     this.nextRoadworks = 0;
     this.closedLane = -1;
     this.closedLaneEnd = undefined;
     this.tutorialPanel = undefined;
+    this.finishActionBtn = undefined;
+    this.resultButtons = [];
+    this.isMobileUi = isMobileScene(this);
+    this.isPortrait = isPortraitScene(this);
+    this.gasPointerId = null;
+    this.brakePointerId = null;
+    this.joystickPointerId = null;
+    this.joystickAxis = 0;
+    this.gasBtnBg = undefined;
+    this.brakeBtnBg = undefined;
+    this.joystickKnob = undefined;
+    this.joystickKnobRing = undefined;
+    this.joystickLeftArrow = undefined;
+    this.joystickRightArrow = undefined;
 
     this.createTextures();
     createRoadworksAnimations(this);
@@ -169,12 +288,23 @@ export class GameScene extends Phaser.Scene {
     this.createHud();
     this.createInput();
 
-    if (this.level.tutorial && !this.seenTutorials.has(this.levelIndex)) this.showTutorial();
+    if (this.level.tutorial && !this.seenTutorials.has(this.levelIndex)) {
+      this.showTutorial();
+    }
   }
 
   update(time: number, delta: number): void {
-    if (Phaser.Input.Keyboard.JustDown(this.pauseKey)) this.togglePause(time);
-    if (this.state === 'paused') return;
+    if (Phaser.Input.Keyboard.JustDown(this.pauseKey)) {
+      if (this.state === 'help') this.resumeGame(time);
+      else this.togglePause(time);
+    }
+    if (Phaser.Input.Keyboard.JustDown(this.helpKey)) {
+      this.toggleHelp(time);
+    }
+    if (this.state === 'paused' || this.state === 'help') {
+      if (Phaser.Input.Keyboard.JustDown(this.menuKey)) this.exitToMenu();
+      return;
+    }
 
     if (this.state === 'tutorial') {
       this.handleTutorialInput(time);
@@ -184,6 +314,7 @@ export class GameScene extends Phaser.Scene {
     if (this.state === 'crashed') {
       if (Phaser.Input.Keyboard.JustDown(this.restartKey)) this.goToLevel(this.levelIndex);
       else if (Phaser.Input.Keyboard.JustDown(this.garageKey)) this.scene.start('ShopScene');
+      else if (Phaser.Input.Keyboard.JustDown(this.menuKey)) this.exitToMenu();
       return;
     }
 
@@ -201,6 +332,7 @@ export class GameScene extends Phaser.Scene {
     this.raceTime += delta;
     this.updateSpeed(time, seconds);
     this.steer(seconds);
+    this.updateTrafficAvoidance(seconds);
     this.scrollWorld(seconds);
     this.spawnBuildings();
     this.spawnDecals();
@@ -209,7 +341,8 @@ export class GameScene extends Phaser.Scene {
     this.checkCollisions(time);
     this.checkPhase();
     this.checkFinish();
-    this.updatePlayerLook(time);
+    this.updatePlayerLook(time, seconds);
+    this.updateSpeedLines(time, seconds);
     this.updateHud(time);
   }
 
@@ -231,77 +364,128 @@ export class GameScene extends Phaser.Scene {
   }
 
   private roadTextureKey(): string {
-    return `road-${this.levelIndex}`;
+    return `road-${this.levelIndex}-${this.scale.width}`;
   }
 
   private createWorld(): void {
     const { width, height } = this.scale;
     this.road = this.add.tileSprite(0, 0, width, height, this.roadTextureKey()).setOrigin(0, 0);
 
-    // машина, выбранная в гараже (ShopScene)
-    const car = findCar(this.registry.get('carId') as string | undefined);
-    this.player = this.add
-      .image(this.laneCenter(1), height - PLAYER_Y_FROM_BOTTOM, car.topKey)
-      .setScale(car.topScale)
-      .setDepth(3);
+    // машина, выбранная в гараже (ShopScene) или сохранённая в браузере
+    const car = findCar((this.registry.get('carId') as string | undefined) ?? loadSelectedCarId());
+    const startX = this.laneCenter(1);
+    const startY = this.isPortrait ? height - PLAYER_Y_FROM_BOTTOM_PORTRAIT : height - PLAYER_Y_FROM_BOTTOM;
+
+    this.playerShadow = this.add
+      .image(startX + SHADOW_OFFSET_X, startY + SHADOW_OFFSET_Y, 'car-shadow')
+      .setDepth(2.6);
+
+    this.playerLightLeft = this.add
+      .image(startX - 13, startY - 34, 'headlight-beam')
+      .setOrigin(0.5, 1)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(HEADLIGHT_DAY_ALPHA)
+      .setDepth(2.8);
+    this.playerLightRight = this.add
+      .image(startX + 13, startY - 34, 'headlight-beam')
+      .setOrigin(0.5, 1)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(HEADLIGHT_DAY_ALPHA)
+      .setDepth(2.8);
+
+    this.playerBrakeGlow = this.add
+      .image(startX, startY + 42, 'brake-glow')
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(0)
+      .setDepth(2.7);
+
+    this.nitroFlame = this.add
+      .image(startX, startY + 42, 'nitro-flame')
+      .setOrigin(0.5, 0)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setVisible(false)
+      .setDepth(2.9);
+
+    this.player = this.add.image(startX, startY, car.topKey).setScale(car.topScale).setDepth(3);
+
+    this.playerFlareLeft = this.add
+      .image(startX - 13, startY - 34, 'headlight-flare')
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(HEADLIGHT_FLARE_DAY_ALPHA)
+      .setScale(0.95)
+      .setDepth(3.2);
+    this.playerFlareRight = this.add
+      .image(startX + 13, startY - 34, 'headlight-flare')
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(HEADLIGHT_FLARE_DAY_ALPHA)
+      .setScale(0.95)
+      .setDepth(3.2);
+
+    this.positionPlayerHeadlights(0, 1);
+
+    // Лёгкая вечерняя дымка — плавно проявляется в фазе 2
+    this.eveningOverlay = this.add
+      .rectangle(0, 0, width, height, 0x161c3d, 0)
+      .setOrigin(0, 0)
+      .setDepth(4.5);
+
+    this.createSpeedLines();
+  }
+
+  private createSpeedLines(): void {
+    const { width, height } = this.scale;
+    const narrowSides = this.roadLeft < 52;
+    for (let i = 0; i < SPEED_LINE_COUNT; i++) {
+      const onLeft = i % 2 === 0;
+      const x = narrowSides
+        ? onLeft
+          ? Phaser.Math.Between(6, Math.max(8, this.roadLeft - 6))
+          : Phaser.Math.Between(Math.min(width - 8, this.roadLeft + ROAD_WIDTH + 6), width - 6)
+        : onLeft
+          ? Phaser.Math.Between(16, this.roadLeft - 24)
+          : Phaser.Math.Between(this.roadLeft + ROAD_WIDTH + 24, width - 56);
+      const y = Phaser.Math.Between(0, height);
+      const len = Phaser.Math.Between(36, 76);
+      const line = this.add.rectangle(x, y, 2, len, 0xe2f1ff, 0).setDepth(5);
+      this.speedLines.push(line);
+    }
   }
 
   private createHud(): void {
     const { width, height } = this.scale;
-    const small = { ...FONT, fontSize: '18px', color: '#ffffff', stroke: '#1a1c2c', strokeThickness: 4 };
-    const big = { ...small, fontSize: '22px' };
 
-    const leftX = 16;
-    this.add.text(leftX, 16, this.level.name.replace(' — ', '\n'), small).setDepth(10);
-    this.timeText = this.add.text(leftX, 80, '', big).setDepth(10);
-    this.add
-      .text(leftX, height - 82, '↑ газ  ↓ тормоз\n←→ руль  Space нитро\nP пауза', { ...small, fontSize: '14px' })
-      .setDepth(10);
-
-    const rightX = width - 16;
-    this.speedText = this.add.text(rightX, 16, '', big).setOrigin(1, 0).setDepth(10);
-    this.livesText = this.add.text(rightX, 52, '', { ...big, color: '#ff4d4d' }).setOrigin(1, 0).setDepth(10);
-    this.nitroText = this.add.text(rightX, 88, '', small).setOrigin(1, 0).setDepth(10);
-
-    // полоса прогресса до финиша справа
-    const barX = width - 40;
-    const barTop = 150;
-    const barBottom = height - 40;
-    this.add.rectangle(barX, barTop, 8, barBottom - barTop, 0x1a1c2c).setOrigin(0.5, 0).setDepth(10);
-    this.add.rectangle(barX, barTop, 24, 6, 0xffffff).setDepth(10);
-
-    // отметка начала фазы 2 (только на уровнях с фазой 2): участок после неё подсвечен оранжевым
-    if (this.level.phase2) {
-      const phase2Y = barBottom - (barBottom - barTop) * GAME_CONFIG.phase2Progress;
-      this.add.rectangle(barX, barTop, 8, phase2Y - barTop, 0x9e4a2a).setOrigin(0.5, 0).setDepth(10);
-      this.add.rectangle(barX, phase2Y, 24, 6, 0xfeae34).setDepth(10);
-      this.add
-        .text(barX - 18, phase2Y, 'ФАЗА 2', { ...small, fontSize: '12px', color: '#feae34' })
-        .setOrigin(1, 0.5)
-        .setDepth(10);
+    if (this.isPortrait) {
+      this.createPortraitHud();
+    } else {
+      this.createWideHud();
     }
-    this.progressMarker = this.add.rectangle(barX, barBottom, 20, 12, 0xe43b44).setDepth(11);
-    this.progressMarker.setData('top', barTop).setData('bottom', barBottom);
+
+    if (this.isMobileUi) {
+      this.createMobileControls();
+    }
 
     this.centerText = this.add
       .text(width / 2, height / 2 - 40, '', {
-        ...FONT,
-        fontSize: '30px',
+        ...UI_FONT,
+        fontSize: this.isPortrait ? '19px' : '23px',
         color: '#ffffff',
         align: 'center',
-        backgroundColor: '#1a1c2ccc',
-        padding: { x: 24, y: 16 },
+        lineSpacing: 7,
+        backgroundColor: '#0f1424eb',
+        padding: { x: this.isPortrait ? 20 : 28, y: 18 },
+        wordWrap: { width: width - 56 },
       })
       .setOrigin(0.5)
       .setDepth(20);
 
     this.phaseBanner = this.add
       .text(width / 2, height / 3, 'ФАЗА 2\nВечер: больше препятствий,\nвстречка и скорость выше!', {
-        ...FONT,
-        fontSize: '24px',
+        ...DISPLAY_FONT,
+        fontSize: this.isPortrait ? '17px' : '20px',
         color: '#feae34',
         align: 'center',
-        stroke: '#1a1c2c',
+        lineSpacing: 6,
+        stroke: '#121524',
         strokeThickness: 6,
       })
       .setOrigin(0.5)
@@ -309,27 +493,783 @@ export class GameScene extends Phaser.Scene {
       .setVisible(false);
 
     this.createPauseOverlay();
+    this.createHelpOverlay();
     this.updateHud(this.time.now);
   }
 
-  /** Затемнение экрана и надпись PAUSE — поверх всего, скрыто до нажатия P. */
-  private createPauseOverlay(): void {
-    const { width, height } = this.scale;
-    const shade = this.add.rectangle(0, 0, width, height, 0x1a1c2c, 0.6).setOrigin(0, 0);
-    const title = this.add
-      .text(width / 2, height / 2 - 20, 'PAUSE', {
-        ...FONT,
-        fontSize: '72px',
+  /** Компактный верхний HUD для вертикального (портретного) телефона — дорога открыта на всю ширину. */
+  private createPortraitHud(): void {
+    const { width } = this.scale;
+    const topY = 10;
+    const cardH = 84;
+    const leftW = 182;
+    const midX = 198;
+    const midW = 228;
+    const rightX = 432;
+    const rightW = width - rightX - 10;
+
+    // 1. Уровень, время и рекорд (слева сверху)
+    this.add.rectangle(10, topY, leftW, cardH, 0x0f1424, 0.88).setOrigin(0, 0).setStrokeStyle(1, 0x3b4a6e).setDepth(9);
+    this.add.rectangle(10, topY, leftW, 3, 0xfee761).setOrigin(0, 0).setDepth(10);
+
+    const [levelBadge] = this.level.name.split(' — ');
+    this.add
+      .text(20, topY + 10, (levelBadge ?? this.level.name).toUpperCase(), {
+        ...DISPLAY_FONT,
+        fontSize: '10px',
         color: '#fee761',
-        stroke: '#1a1c2c',
-        strokeThickness: 8,
+      })
+      .setDepth(10);
+    this.timeText = this.add
+      .text(20, topY + 28, '0:00.0', {
+        ...DISPLAY_FONT,
+        fontSize: '21px',
+        color: '#ffffff',
+      })
+      .setDepth(10);
+    this.recordText = this.add
+      .text(20, topY + 60, '', {
+        ...UI_FONT,
+        fontSize: '12px',
+        color: '#94a3b8',
+      })
+      .setDepth(10);
+
+    // 2. Спидометр, полоса скорости и жизни (в центре сверху)
+    this.add.rectangle(midX, topY, midW, cardH, 0x0f1424, 0.88).setOrigin(0, 0).setStrokeStyle(1, 0x3b4a6e).setDepth(9);
+    this.speedAccentBar = this.add.rectangle(midX, topY, midW, 3, 0x38bdf8).setOrigin(0, 0).setDepth(10);
+
+    this.speedText = this.add
+      .text(midX + 14, topY + 10, '0', {
+        ...DISPLAY_FONT,
+        fontSize: '28px',
+        color: '#ffffff',
+      })
+      .setOrigin(0, 0)
+      .setDepth(10);
+    this.add
+      .text(midX + 96, topY + 26, 'КМ/Ч', {
+        ...DISPLAY_FONT,
+        fontSize: '10px',
+        color: '#94a3b8',
+      })
+      .setOrigin(0, 0)
+      .setDepth(10);
+    this.livesText = this.add
+      .text(midX + midW - 12, topY + 24, '', {
+        ...UI_FONT,
+        fontSize: '22px',
+        color: '#ff4d5a',
+        stroke: '#121524',
+        strokeThickness: 3,
+      })
+      .setOrigin(1, 0.5)
+      .setDepth(10);
+
+    this.speedBarWidth = midW - 24;
+    this.add
+      .rectangle(midX + 12, topY + 62, this.speedBarWidth, 6, 0x172036)
+      .setOrigin(0, 0.5)
+      .setStrokeStyle(1, 0x2f3d5e)
+      .setDepth(10);
+    this.speedBarFill = this.add
+      .rectangle(midX + 12, topY + 62, 0, 4, 0x38bdf8)
+      .setOrigin(0, 0.5)
+      .setDepth(11);
+
+    // 3. Крупные кнопки Пауза и Помощь (справа сверху)
+    const makeTopBtn = (y: number, label: string, accent: number, textColor: string, onClick: () => void) => {
+      const bg = this.add
+        .rectangle(rightX, y, rightW, 39, 0x0f1424, 0.9)
+        .setOrigin(0, 0)
+        .setStrokeStyle(1.5, accent, 0.9)
+        .setDepth(9)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerdown', onClick);
+      this.add
+        .text(rightX + rightW / 2, y + 19.5, label, {
+          ...DISPLAY_FONT,
+          fontSize: '10px',
+          color: textColor,
+        })
+        .setOrigin(0.5)
+        .setDepth(10);
+      return bg;
+    };
+    makeTopBtn(topY, '❚❚ ПАУЗА', 0x94a3b8, '#ffffff', () => this.togglePause(this.time.now));
+    makeTopBtn(topY + 45, '? ПОМОЩЬ', 0xfee761, '#fee761', () => this.toggleHelp(this.time.now));
+
+    // 4. Горизонтальная полоса прогресса до финиша под верхней панелью
+    const barLeft = 14;
+    const barRight = width - 14;
+    const barWidth = barRight - barLeft;
+    const barY = topY + cardH + 12;
+
+    this.add.rectangle(width / 2, barY, barWidth + 8, 16, 0x0f1424, 0.82).setStrokeStyle(1, 0x3b4a6e).setDepth(9);
+    this.add.rectangle(barLeft, barY, barWidth, 6, 0x1e2842).setOrigin(0, 0.5).setDepth(10);
+    this.progressFill = this.add.rectangle(barLeft, barY, 0, 6, 0x63c74d).setOrigin(0, 0.5).setDepth(10.5);
+    this.add.rectangle(barRight, barY, 5, 14, 0xffffff).setDepth(11);
+
+    if (this.level.phase2) {
+      const phase2X = barLeft + barWidth * GAME_CONFIG.phase2Progress;
+      this.add.rectangle(phase2X, barY, barRight - phase2X, 6, 0x9e4a2a).setOrigin(0, 0.5).setDepth(10.2);
+      this.add.rectangle(phase2X, barY, 4, 14, 0xfeae34).setDepth(11);
+    }
+
+    this.progressMarker = this.add
+      .rectangle(barLeft, barY, 10, 14, 0xe43b44)
+      .setStrokeStyle(2, 0xffffff)
+      .setDepth(12);
+    this.progressMarker.setData('left', barLeft).setData('right', barRight);
+  }
+
+  /** Классический HUD для ПК и альбомного экрана телефона. */
+  private createWideHud(): void {
+    const { width, height } = this.scale;
+    this.speedBarWidth = SPEED_BAR_WIDTH;
+
+    // 1. Левый верхний блок: уровень, название трассы, таймер и рекорд
+    this.add
+      .rectangle(12, 12, 200, 126, 0x0f1424, 0.86)
+      .setOrigin(0, 0)
+      .setStrokeStyle(1, 0x3b4a6e, 0.9)
+      .setDepth(9);
+    this.add.rectangle(12, 12, 200, 3, 0xfee761).setOrigin(0, 0).setDepth(10);
+
+    const [levelBadge, trackTitle] = this.level.name.split(' — ');
+    this.add
+      .text(24, 22, (levelBadge ?? this.level.name).toUpperCase(), {
+        ...DISPLAY_FONT,
+        fontSize: '10px',
+        color: '#fee761',
+      })
+      .setDepth(10);
+    this.add
+      .text(24, 38, trackTitle ?? '', {
+        ...DISPLAY_FONT,
+        fontSize: '12px',
+        color: '#ffffff',
+        wordWrap: { width: 176 },
+      })
+      .setDepth(10);
+    this.add.rectangle(112, 66, 176, 1, 0x2a3654).setDepth(10);
+
+    this.timeText = this.add
+      .text(24, 74, '0:00.0', {
+        ...DISPLAY_FONT,
+        fontSize: '20px',
+        color: '#ffffff',
+      })
+      .setDepth(10);
+    this.recordText = this.add
+      .text(24, 106, '', {
+        ...UI_FONT,
+        fontSize: '12px',
+        color: '#94a3b8',
+      })
+      .setDepth(10);
+
+    // 2. На ПК: блок НИТРО слева и кнопки H/ESC внизу; на мобильном альбомном — педали и нитро строит createMobileControls()
+    if (!this.isMobileUi) {
+      this.createNitroModule(112, height - 117, 200, 98);
+      this.createQuickKeysBar(12, height - 56);
+    } else {
+      this.createQuickKeysBar(12, 148);
+    }
+
+    // 3. Правый верхний блок: крупный спидометр + шкала скорости + жизни
+    const rightCardLeft = width - 212;
+    this.add
+      .rectangle(rightCardLeft, 12, 200, 118, 0x0f1424, 0.86)
+      .setOrigin(0, 0)
+      .setStrokeStyle(1, 0x3b4a6e, 0.9)
+      .setDepth(9);
+    this.speedAccentBar = this.add
+      .rectangle(rightCardLeft, 12, 200, 3, 0x38bdf8)
+      .setOrigin(0, 0)
+      .setDepth(10);
+
+    const rightInner = width - 24;
+    this.speedText = this.add
+      .text(rightInner - 46, 20, '0', {
+        ...DISPLAY_FONT,
+        fontSize: '32px',
+        color: '#ffffff',
+      })
+      .setOrigin(1, 0)
+      .setDepth(10);
+    this.add
+      .text(rightInner, 41, 'КМ/Ч', {
+        ...DISPLAY_FONT,
+        fontSize: '10px',
+        color: '#94a3b8',
+      })
+      .setOrigin(1, 0)
+      .setDepth(10);
+
+    this.add
+      .rectangle(rightCardLeft + 14, 68, this.speedBarWidth, 6, 0x172036)
+      .setOrigin(0, 0.5)
+      .setStrokeStyle(1, 0x2f3d5e)
+      .setDepth(10);
+    this.speedBarFill = this.add
+      .rectangle(rightCardLeft + 14, 68, 0, 4, 0x38bdf8)
+      .setOrigin(0, 0.5)
+      .setDepth(11);
+
+    this.add.rectangle(rightCardLeft + 100, 82, 176, 1, 0x2a3654).setDepth(10);
+
+    this.add
+      .text(rightCardLeft + 14, 102, 'ЖИЗНИ', {
+        ...DISPLAY_FONT,
+        fontSize: '10px',
+        color: '#94a3b8',
+      })
+      .setOrigin(0, 0.5)
+      .setDepth(10);
+    this.livesText = this.add
+      .text(rightInner, 101, '', {
+        ...UI_FONT,
+        fontSize: '23px',
+        color: '#ff4d5a',
+        stroke: '#121524',
+        strokeThickness: 3,
+      })
+      .setOrigin(1, 0.5)
+      .setDepth(10);
+
+    // 4. Полоса прогресса до финиша справа (на мобильном альбомном укорочена сверху, чтобы не мешать джойстику)
+    const barX = width - 38;
+    const barTop = 158;
+    const barBottom = this.isMobileUi ? height - 216 : height - 28;
+    const barHeight = Math.max(120, barBottom - barTop);
+
+    this.add
+      .rectangle(barX, barTop - 16, 36, barHeight + 28, 0x0f1424, 0.8)
+      .setOrigin(0.5, 0)
+      .setStrokeStyle(1, 0x3b4a6e, 0.85)
+      .setDepth(9);
+    this.add.rectangle(barX, barTop, 8, barHeight, 0x1e2842).setOrigin(0.5, 0).setDepth(10);
+    this.progressFill = this.add.rectangle(barX, barBottom, 8, 0, 0x63c74d).setOrigin(0.5, 1).setDepth(10.5);
+    this.add.rectangle(barX, barTop, 22, 6, 0xffffff).setDepth(11);
+
+    if (this.level.phase2) {
+      const phase2Y = barBottom - barHeight * GAME_CONFIG.phase2Progress;
+      this.add.rectangle(barX, barTop, 8, phase2Y - barTop, 0x9e4a2a).setOrigin(0.5, 0).setDepth(10.2);
+      this.add.rectangle(barX, phase2Y, 22, 5, 0xfeae34).setDepth(11);
+      this.add
+        .text(barX - 24, phase2Y, 'ФАЗА 2', {
+          ...DISPLAY_FONT,
+          fontSize: '10px',
+          color: '#feae34',
+          stroke: '#0f1424',
+          strokeThickness: 4,
+        })
+        .setOrigin(1, 0.5)
+        .setDepth(10);
+    }
+    this.progressMarker = this.add
+      .rectangle(barX, barBottom, 20, 10, 0xe43b44)
+      .setStrokeStyle(2, 0xffffff)
+      .setDepth(12);
+    this.progressMarker.setData('top', barTop).setData('bottom', barBottom);
+  }
+
+  /**
+   * Мобильное управление двумя руками:
+   * — левая рука: педали ТОРМОЗ и ГАЗ + крупная кнопка ⚡ НИТРО;
+   * — правая рука: виртуальный джойстик ◄ РУЛЬ ► для плавного руления влево/вправо.
+   */
+  private createMobileControls(): void {
+    const { width, height } = this.scale;
+    const leftPadX = 14;
+    const bottomY = height - 18;
+    const brakeW = this.isPortrait ? 102 : 98;
+    const gasW = this.isPortrait ? 124 : 114;
+    const pedalGap = 10;
+    const brakeH = this.isPortrait ? 98 : 96;
+    const gasH = this.isPortrait ? 112 : 108;
+    const leftGroupW = brakeW + pedalGap + gasW;
+
+    // 1. Кнопка ⚡ НИТРО прямо над педалями левой руки
+    this.createNitroModule(leftPadX + leftGroupW / 2, bottomY - gasH - 44, leftGroupW, 66);
+
+    // 2. Педаль ТОРМОЗ (левая-левая)
+    const brakeCx = leftPadX + brakeW / 2;
+    const brakeCy = bottomY - brakeH / 2;
+    this.brakeBtnBg = this.add
+      .rectangle(brakeCx, brakeCy, brakeW, brakeH, 0x2b141c, 0.84)
+      .setStrokeStyle(2, 0xf87171, 0.92)
+      .setDepth(14)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        if (this.state !== 'racing' && this.state !== 'countdown') return;
+        this.brakePointerId = pointer.id;
+        this.brakeBtnBg?.setFillStyle(0x991b1b, 0.95).setStrokeStyle(3, 0xfca5a5, 1);
+      })
+      .on('pointerout', (pointer: Phaser.Input.Pointer) => {
+        if (this.brakePointerId === pointer.id) this.releaseBrakePedal();
+      });
+
+    this.add
+      .text(brakeCx, brakeCy - 12, '▼', {
+        ...DISPLAY_FONT,
+        fontSize: '20px',
+        color: '#fca5a5',
+      })
+      .setOrigin(0.5)
+      .setDepth(15);
+    this.add
+      .text(brakeCx, brakeCy + 18, 'ТОРМОЗ', {
+        ...DISPLAY_FONT,
+        fontSize: '11px',
+        color: '#fecaca',
+      })
+      .setOrigin(0.5)
+      .setDepth(15);
+
+    // 3. Педаль ГАЗ (основная под большой палец левой руки)
+    const gasCx = leftPadX + brakeW + pedalGap + gasW / 2;
+    const gasCy = bottomY - gasH / 2;
+    this.gasBtnBg = this.add
+      .rectangle(gasCx, gasCy, gasW, gasH, 0x112b22, 0.86)
+      .setStrokeStyle(2.5, 0x4ade80, 0.95)
+      .setDepth(14)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        if (this.state !== 'racing' && this.state !== 'countdown') return;
+        this.gasPointerId = pointer.id;
+        this.gasBtnBg?.setFillStyle(0x15803d, 0.96).setStrokeStyle(3, 0xbbf7d0, 1);
+      })
+      .on('pointerout', (pointer: Phaser.Input.Pointer) => {
+        if (this.gasPointerId === pointer.id) this.releaseGasPedal();
+      });
+
+    this.add
+      .text(gasCx, gasCy - 14, '▲', {
+        ...DISPLAY_FONT,
+        fontSize: '24px',
+        color: '#86efac',
+      })
+      .setOrigin(0.5)
+      .setDepth(15);
+    this.add
+      .text(gasCx, gasCy + 20, 'ГАЗ', {
+        ...DISPLAY_FONT,
+        fontSize: '15px',
+        color: '#dcfce7',
+      })
+      .setOrigin(0.5)
+      .setDepth(15);
+
+    // 4. Виртуальный джойстик под правую руку (влево / вправо)
+    const joyW = 196;
+    const joyH = 152;
+    this.joystickCenterX = width - joyW / 2 - 14;
+    this.joystickCenterY = bottomY - joyH / 2 - 4;
+    const jx = this.joystickCenterX;
+    const jy = this.joystickCenterY;
+
+    this.add
+      .rectangle(jx, jy, joyW, joyH, 0x0f1424, 0.82)
+      .setStrokeStyle(2, 0x3b4a6e, 0.95)
+      .setDepth(14);
+
+    // Подпись джойстика и направляющий паз влево-вправо
+    this.add
+      .text(jx, jy - 54, 'РУЛЬ', {
+        ...DISPLAY_FONT,
+        fontSize: '10px',
+        color: '#94a3b8',
+      })
+      .setOrigin(0.5)
+      .setDepth(15);
+
+    this.add
+      .rectangle(jx, jy + 8, JOYSTICK_RADIUS * 2 + 28, 16, 0x172036, 0.95)
+      .setStrokeStyle(1, 0x33415f)
+      .setDepth(14.5);
+    this.add.rectangle(jx, jy + 8, 2, 22, 0x475569).setDepth(14.7);
+
+    this.joystickLeftArrow = this.add
+      .text(jx - JOYSTICK_RADIUS - 22, jy + 8, '◄', {
+        ...DISPLAY_FONT,
+        fontSize: '16px',
+        color: '#64748b',
+      })
+      .setOrigin(0.5)
+      .setDepth(15);
+    this.joystickRightArrow = this.add
+      .text(jx + JOYSTICK_RADIUS + 22, jy + 8, '►', {
+        ...DISPLAY_FONT,
+        fontSize: '16px',
+        color: '#64748b',
+      })
+      .setOrigin(0.5)
+      .setDepth(15);
+
+    this.joystickKnobRing = this.add
+      .circle(jx, jy + 8, 34, 0x38bdf8, 0.22)
+      .setStrokeStyle(2.5, 0x7dd3fc, 0.95)
+      .setDepth(15.5);
+    this.joystickKnob = this.add
+      .circle(jx, jy + 8, 24, 0x38bdf8, 0.95)
+      .setStrokeStyle(2, 0xe0f2fe, 1)
+      .setDepth(16);
+
+    // Расширенная сенсорная зона джойстика — легко подхватить большим пальцем правой руки
+    this.add
+      .rectangle(jx, jy, joyW + 24, joyH + 24, 0x000000, 0.001)
+      .setDepth(16.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        if (this.state !== 'racing' && this.state !== 'countdown') return;
+        this.joystickPointerId = pointer.id;
+        this.updateJoystickFromPointer(pointer.x);
+      });
+  }
+
+  private releaseGasPedal(): void {
+    this.gasPointerId = null;
+    this.gasBtnBg?.setFillStyle(0x112b22, 0.86).setStrokeStyle(2.5, 0x4ade80, 0.95);
+  }
+
+  private releaseBrakePedal(): void {
+    this.brakePointerId = null;
+    this.brakeBtnBg?.setFillStyle(0x2b141c, 0.84).setStrokeStyle(2, 0xf87171, 0.92);
+  }
+
+  private releaseJoystick(): void {
+    this.joystickPointerId = null;
+    this.joystickAxis = 0;
+    this.refreshJoystickVisual();
+  }
+
+  private resetMobileInputs(): void {
+    this.releaseGasPedal();
+    this.releaseBrakePedal();
+    this.releaseJoystick();
+  }
+
+  private updateJoystickFromPointer(pointerX: number): void {
+    const raw = Phaser.Math.Clamp((pointerX - this.joystickCenterX) / JOYSTICK_RADIUS, -1, 1);
+    this.joystickAxis = Math.abs(raw) < JOYSTICK_DEADZONE ? 0 : raw;
+    this.refreshJoystickVisual();
+  }
+
+  private refreshJoystickVisual(): void {
+    if (!this.joystickKnob || !this.joystickKnobRing) return;
+    const knobX = this.joystickCenterX + this.joystickAxis * JOYSTICK_RADIUS;
+    const knobY = this.joystickCenterY + 8;
+    const isActive = this.joystickPointerId !== null;
+    this.joystickKnob.setPosition(knobX, knobY).setFillStyle(isActive ? 0xfee761 : 0x38bdf8, 0.95);
+    this.joystickKnobRing
+      .setPosition(knobX, knobY)
+      .setFillStyle(isActive ? 0xfee761 : 0x38bdf8, isActive ? 0.28 : 0.2)
+      .setStrokeStyle(2.5, isActive ? 0xfff3a1 : 0x7dd3fc, 0.95);
+    this.joystickLeftArrow?.setColor(this.joystickAxis < -0.15 ? '#fee761' : '#64748b');
+    this.joystickRightArrow?.setColor(this.joystickAxis > 0.15 ? '#fee761' : '#64748b');
+  }
+
+  /** Выделенный крупный индикатор НИТРО — сразу видно готовность, на мобильном это большая кнопка. */
+  private createNitroModule(centerX: number, centerY: number, w: number, h: number): void {
+    const compact = h < 80;
+    const left = -w / 2 + 12;
+    const right = w / 2 - 12;
+    this.nitroBarWidth = w - 24;
+    this.nitroBarHeight = compact ? 14 : NITRO_BAR_HEIGHT;
+
+    this.nitroCardBg = this.add
+      .rectangle(0, 0, w, h, 0x0f1424, 0.9)
+      .setStrokeStyle(2, 0x38bdf8, 0.95)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', () => {
+        if (this.state === 'racing') this.tryActivateNitro(this.time.now);
+      });
+    this.nitroAccentBar = this.add.rectangle(0, -h / 2 + 2, w, 4, 0x38bdf8);
+
+    const headerY = compact ? -15 : -34;
+    const header = this.add
+      .text(left, headerY, '⚡ НИТРО', {
+        ...DISPLAY_FONT,
+        fontSize: compact ? '11px' : '12px',
+        color: '#7dd3fc',
+      })
+      .setOrigin(0, 0.5);
+
+    this.nitroSpaceBg = this.add
+      .rectangle(right - 27, headerY, 54, 18, 0x38bdf8)
+      .setStrokeStyle(1, 0x7dd3fc);
+    this.nitroSpaceLabel = this.add
+      .text(right - 27, headerY, this.isMobileUi ? 'ЖМИ!' : 'SPACE', {
+        ...DISPLAY_FONT,
+        fontSize: '9px',
+        color: '#0f1424',
       })
       .setOrigin(0.5);
+
+    this.nitroText = this.add
+      .text(compact ? left + 84 : left, compact ? headerY : -4, 'ГОТОВО!', {
+        ...DISPLAY_FONT,
+        fontSize: compact ? '11px' : '15px',
+        color: '#7dd3fc',
+      })
+      .setOrigin(0, 0.5);
+
+    this.nitroPctText = this.add
+      .text(right, compact ? 15 : -4, '100%', {
+        ...UI_FONT,
+        fontSize: compact ? '11px' : '13px',
+        color: '#94e2ff',
+      })
+      .setOrigin(1, 0.5)
+      .setVisible(!compact);
+
+    const barY = compact ? 15 : 26;
+    const barTrack = this.add
+      .rectangle(0, barY, this.nitroBarWidth, this.nitroBarHeight, 0x172036)
+      .setStrokeStyle(1, 0x3b4a6e);
+
+    this.nitroBarFill = this.add
+      .rectangle(-this.nitroBarWidth / 2 + 1, barY, this.nitroBarWidth - 2, this.nitroBarHeight - 4, 0x38bdf8)
+      .setOrigin(0, 0.5);
+
+    // 3 деления внутри шкалы, чтобы визуально лучше считывать прогресс перезарядки
+    const ticks = [0.25, 0.5, 0.75].map((ratio) =>
+      this.add.rectangle(
+        -this.nitroBarWidth / 2 + this.nitroBarWidth * ratio,
+        barY,
+        2,
+        this.nitroBarHeight - 2,
+        0x0f1424,
+        0.7,
+      ),
+    );
+
+    this.nitroCard = this.add
+      .container(centerX, centerY, [
+        this.nitroCardBg,
+        this.nitroAccentBar,
+        header,
+        this.nitroSpaceBg,
+        this.nitroSpaceLabel,
+        this.nitroText,
+        this.nitroPctText,
+        barTrack,
+        this.nitroBarFill,
+        ...ticks,
+      ])
+      .setDepth(15);
+  }
+
+  /** Компактные кнопки в левом нижнем углу: только H (Помощь) и ESC (Пауза). */
+  private createQuickKeysBar(leftX: number, topY: number): void {
+    const btnW = 96;
+    const btnH = 46;
+    const gap = 8;
+
+    const makeKeyBtn = (
+      x: number,
+      keyLabel: string,
+      keyW: number,
+      keyColor: number,
+      keyTextColor: string,
+      caption: string,
+      onClick: () => void,
+    ) => {
+      const bg = this.add
+        .rectangle(x, topY, btnW, btnH, 0x0f1424, 0.86)
+        .setOrigin(0, 0)
+        .setStrokeStyle(1, 0x3b4a6e, 0.9)
+        .setDepth(9)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerover', () => bg.setFillStyle(0x1b2440, 0.94).setStrokeStyle(1, keyColor, 1))
+        .on('pointerout', () => bg.setFillStyle(0x0f1424, 0.86).setStrokeStyle(1, 0x3b4a6e, 0.9))
+        .on('pointerdown', onClick);
+
+      const capCenterX = x + 10 + keyW / 2;
+      const centerY = topY + btnH / 2;
+      this.add
+        .rectangle(capCenterX, centerY, keyW, 24, 0x1b2540)
+        .setStrokeStyle(1, keyColor, 0.9)
+        .setDepth(10);
+      this.add
+        .text(capCenterX, centerY, keyLabel, {
+          ...DISPLAY_FONT,
+          fontSize: keyLabel.length > 1 ? '9px' : '11px',
+          color: keyTextColor,
+        })
+        .setOrigin(0.5)
+        .setDepth(11);
+      this.add
+        .text(x + 16 + keyW, centerY, caption, {
+          ...UI_FONT,
+          fontSize: '12px',
+          color: '#e2e8f0',
+        })
+        .setOrigin(0, 0.5)
+        .setDepth(10);
+    };
+
+    makeKeyBtn(leftX, 'H', 22, 0xfee761, '#fee761', 'Помощь', () => this.toggleHelp(this.time.now));
+    makeKeyBtn(leftX + btnW + gap, 'ESC', 32, 0x94a3b8, '#ffffff', 'Пауза', () => this.togglePause(this.time.now));
+  }
+
+  /** Затемнение экрана и надпись ПАУЗА — поверх всего, скрыто до нажатия Esc или кнопки ПАУЗА. */
+  private createPauseOverlay(): void {
+    const { width, height } = this.scale;
+    const cardW = Math.min(460, width - 36);
+    const shade = this.add.rectangle(0, 0, width, height, 0x0c0f1a, 0.78).setOrigin(0, 0).setInteractive();
+    const card = this.add
+      .rectangle(width / 2, height / 2, cardW, 270, 0x151b2e, 0.96)
+      .setStrokeStyle(2, 0x425075);
+    const accent = this.add.rectangle(width / 2, height / 2 - 133, cardW, 4, 0xfee761);
+    const title = this.add
+      .text(width / 2, height / 2 - 74, 'ПАУЗА', {
+        ...DISPLAY_FONT,
+        fontSize: this.isPortrait ? '36px' : '44px',
+        color: '#fee761',
+      })
+      .setOrigin(0.5);
+    const hintText = this.isMobileUi
+      ? 'Нажми «ПРОДОЛЖИТЬ», чтобы вернуться на трассу'
+      : 'Esc — продолжить   ·   H — помощь   ·   Q — меню';
     const hint = this.add
-      .text(width / 2, height / 2 + 40, 'P — продолжить', { ...FONT, fontSize: '20px', color: '#ffffff' })
+      .text(width / 2, height / 2 - 12, hintText, {
+        ...UI_FONT,
+        fontSize: '14px',
+        color: '#c0cbdc',
+        align: 'center',
+        wordWrap: { width: cardW - 36 },
+      })
       .setOrigin(0.5);
 
-    this.pauseOverlay = this.add.container(0, 0, [shade, title, hint]).setDepth(30).setVisible(false);
+    const resumeBtn = this.add
+      .text(width / 2, height / 2 + 44, this.isMobileUi ? 'ПРОДОЛЖИТЬ' : 'ПРОДОЛЖИТЬ [Esc]', {
+        ...DISPLAY_FONT,
+        fontSize: '13px',
+        color: '#121524',
+        backgroundColor: '#fee761',
+        padding: { x: 22, y: 11 },
+      })
+      .setOrigin(0.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerover', () => resumeBtn.setBackgroundColor('#fff08a'))
+      .on('pointerout', () => resumeBtn.setBackgroundColor('#fee761'))
+      .on('pointerdown', () => this.resumeGame(this.time.now));
+
+    const menuBtn = this.add
+      .text(width / 2, height / 2 + 98, this.isMobileUi ? 'В ГЛАВНОЕ МЕНЮ' : 'В ГЛАВНОЕ МЕНЮ [Q]', {
+        ...DISPLAY_FONT,
+        fontSize: '12px',
+        color: '#ffffff',
+        backgroundColor: '#26314d',
+        padding: { x: 20, y: 10 },
+      })
+      .setOrigin(0.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerover', () => menuBtn.setBackgroundColor('#364468'))
+      .on('pointerout', () => menuBtn.setBackgroundColor('#26314d'))
+      .on('pointerdown', () => this.exitToMenu());
+
+    this.pauseOverlay = this.add
+      .container(0, 0, [shade, card, accent, title, hint, resumeBtn, menuBtn])
+      .setDepth(30)
+      .setVisible(false);
+  }
+
+  /** Внутриигровая карточка помощи по клавише H или кнопке ? ПОМОЩЬ. */
+  private createHelpOverlay(): void {
+    const { width, height } = this.scale;
+    const modalW = Math.min(560, width - 24);
+    const modalH = this.isPortrait ? 470 : 458;
+    const cx = width / 2;
+    const cy = height / 2;
+
+    const shade = this.add.rectangle(0, 0, width, height, 0x0c0f1a, 0.82).setOrigin(0, 0).setInteractive();
+    const card = this.add.rectangle(cx, cy, modalW, modalH, 0x151b2e, 0.97).setStrokeStyle(2, 0x425075);
+    const accent = this.add.rectangle(cx, cy - modalH / 2 + 2, modalW, 4, 0x38bdf8);
+    const title = this.add
+      .text(cx, cy - modalH / 2 + 34, 'ПОМОЩЬ · УПРАВЛЕНИЕ', {
+        ...DISPLAY_FONT,
+        fontSize: this.isPortrait ? '17px' : '21px',
+        color: '#fee761',
+      })
+      .setOrigin(0.5);
+
+    const items: Phaser.GameObjects.GameObject[] = [shade, card, accent, title];
+
+    const bindings: Array<[string, string, boolean]> = [
+      ['ЛЕВАЯ РУКА', 'Педали ГАЗ / ТОРМОЗ и кнопка ⚡ НИТРО', true],
+      ['ПРАВАЯ РУКА', 'Джойстик ◄ РУЛЬ ► — плавное руление', true],
+      ['↑ / W', 'Газ — разгон машины (до 180 км/ч)', false],
+      ['↓ / S', 'Тормоз — снижение скорости', false],
+      ['← → / A D', 'Руль — перестроение по полосам', false],
+      ['SPACE / ⚡', `Нитро — быстрый рывок до ${GAME_CONFIG.nitroMaxSpeedKmh} км/ч`, false],
+      ['H / ESC', 'Помощь / Пауза в заезде', false],
+      ['Q', 'Выйти в главное меню', false],
+    ];
+
+    const capW = this.isPortrait ? 112 : 122;
+    const rowLeft = cx - modalW / 2 + (this.isPortrait ? 16 : 28);
+    const descMaxW = modalW - capW - (this.isPortrait ? 44 : 74);
+    const startY = cy - modalH / 2 + 78;
+    const rowStep = this.isPortrait ? 38 : 36;
+
+    bindings.forEach(([keyText, descText, isMobileRow], i) => {
+      const rowY = startY + i * rowStep;
+      const cap = this.add
+        .rectangle(rowLeft + capW / 2, rowY, capW, 26, isMobileRow ? 0x13283d : 0x1d2640)
+        .setStrokeStyle(1, isMobileRow ? 0x38bdf8 : 0x52638a);
+      const capLabel = this.add
+        .text(rowLeft + capW / 2, rowY, keyText, {
+          ...DISPLAY_FONT,
+          fontSize: this.isPortrait ? '8px' : '9px',
+          color: isMobileRow ? '#7dd3fc' : '#fee761',
+        })
+        .setOrigin(0.5);
+      const desc = this.add
+        .text(rowLeft + capW + 12, rowY, descText, {
+          ...UI_FONT_REGULAR,
+          fontSize: this.isPortrait ? '13px' : '14px',
+          color: '#e2e8f0',
+          wordWrap: { width: descMaxW },
+        })
+        .setOrigin(0, 0.5);
+      items.push(cap, capLabel, desc);
+    });
+
+    const btnY = cy + modalH / 2 - 42;
+    const resumeBtn = this.add
+      .text(cx - (this.isPortrait ? 78 : 88), btnY, this.isMobileUi ? 'ПРОДОЛЖИТЬ' : 'ПРОДОЛЖИТЬ [H]', {
+        ...DISPLAY_FONT,
+        fontSize: '12px',
+        color: '#121524',
+        backgroundColor: '#fee761',
+        padding: { x: 16, y: 11 },
+      })
+      .setOrigin(0.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerover', () => resumeBtn.setBackgroundColor('#fff08a'))
+      .on('pointerout', () => resumeBtn.setBackgroundColor('#fee761'))
+      .on('pointerdown', () => this.resumeGame(this.time.now));
+
+    const menuBtn = this.add
+      .text(cx + (this.isPortrait ? 96 : 114), btnY, this.isMobileUi ? 'В МЕНЮ' : 'В МЕНЮ [Q]', {
+        ...DISPLAY_FONT,
+        fontSize: '12px',
+        color: '#ffffff',
+        backgroundColor: '#26314d',
+        padding: { x: 16, y: 11 },
+      })
+      .setOrigin(0.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerover', () => menuBtn.setBackgroundColor('#364468'))
+      .on('pointerout', () => menuBtn.setBackgroundColor('#26314d'))
+      .on('pointerdown', () => this.exitToMenu());
+
+    items.push(resumeBtn, menuBtn);
+    this.helpOverlay = this.add.container(0, 0, items).setDepth(31).setVisible(false);
   }
 
   private createInput(): void {
@@ -348,22 +1288,48 @@ export class GameScene extends Phaser.Scene {
     this.restartKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.R);
     this.nextKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ENTER);
     this.garageKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.M);
-    this.pauseKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.P);
+    this.pauseKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
+    this.helpKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.H);
+    this.menuKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.Q);
+
+    this.createTouchInput();
+  }
+
+  /** Глобальное отслеживание мультитача: движение правого джойстика и отпускание педалей/руля. */
+  private createTouchInput(): void {
+    this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
+      if (pointer.id !== this.joystickPointerId || !pointer.isDown) return;
+      this.updateJoystickFromPointer(pointer.x);
+    });
+
+    const releasePointer = (pointer: Phaser.Input.Pointer) => {
+      if (pointer.id === this.gasPointerId) this.releaseGasPedal();
+      if (pointer.id === this.brakePointerId) this.releaseBrakePedal();
+      if (pointer.id === this.joystickPointerId) this.releaseJoystick();
+    };
+    this.input.on('pointerup', releasePointer);
+    this.input.on('pointerupoutside', releasePointer);
+    this.input.on('gameout', () => this.resetMobileInputs());
+  }
+
+  private clampCarX(x: number): number {
+    const half = this.player.displayWidth / 2;
+    return Phaser.Math.Clamp(x, this.roadLeft + half, this.roadLeft + ROAD_WIDTH - half);
   }
 
   /**
    * Phaser запоминает нажатие клавиши, пока его не прочитает JustDown.
-   * Нажатия Space/R/M/Enter, сделанные раньше (в гонке, на отсчёте, на паузе),
+   * Нажатия Space/R/M/Enter/Q/H, сделанные раньше (в гонке, на отсчёте, на паузе),
    * не должны срабатывать в новом состоянии — читаем их и выбрасываем.
    * key.reset() не подходит: он «отпускает» зажатую клавишу, и автоповтор нажмёт её снова.
    */
   private forgetKeyPresses(): void {
-    for (const key of [this.nitroKey, this.restartKey, this.nextKey, this.garageKey]) {
+    for (const key of [this.nitroKey, this.restartKey, this.nextKey, this.garageKey, this.menuKey, this.helpKey]) {
       Phaser.Input.Keyboard.JustDown(key);
     }
   }
 
-  // --- Пауза ---
+  // --- Пауза и помощь (Esc / H) ---
 
   private togglePause(time: number): void {
     if (this.state === 'paused') this.resumeGame(time);
@@ -371,14 +1337,38 @@ export class GameScene extends Phaser.Scene {
     // после аварии и финиша пауза не нужна — там игра и так стоит
   }
 
+  private toggleHelp(time: number): void {
+    if (this.state === 'help') {
+      this.resumeGame(time);
+    } else if (this.state === 'racing' || this.state === 'countdown') {
+      this.openHelp(time);
+    } else if (this.state === 'paused') {
+      this.pauseOverlay.setVisible(false);
+      this.helpOverlay.setVisible(true);
+      this.state = 'help';
+    }
+  }
+
   private pauseGame(time: number): void {
     this.stateBeforePause = this.state;
     this.state = 'paused';
     this.pausedAt = time;
+    this.resetMobileInputs();
     this.tweens.pauseAll(); // замирают всплывающие надписи и отлетающие препятствия
     this.anims.pauseAll(); // и мигалки с рабочими
     this.centerText.setVisible(false); // отсчёт 3-2-1 не должен наезжать на PAUSE; updateCountdown покажет его снова
     this.pauseOverlay.setVisible(true);
+  }
+
+  private openHelp(time: number): void {
+    this.stateBeforePause = this.state;
+    this.state = 'help';
+    this.pausedAt = time;
+    this.resetMobileInputs();
+    this.tweens.pauseAll();
+    this.anims.pauseAll();
+    this.centerText.setVisible(false);
+    this.helpOverlay.setVisible(true);
   }
 
   private resumeGame(time: number): void {
@@ -394,51 +1384,75 @@ export class GameScene extends Phaser.Scene {
     this.tweens.resumeAll();
     this.anims.resumeAll();
     this.pauseOverlay.setVisible(false);
+    this.helpOverlay.setVisible(false);
     this.state = this.stateBeforePause;
   }
 
   // --- Подсказка перед уровнем ---
 
-  /** Затемнение с заголовком, картинками и текстом из levels.ts; гонка ждёт Enter. */
+  /** Затемнение с заголовком, картинками и текстом из levels.ts; гонка ждёт Enter или тап. */
   private showTutorial(): void {
     const tutorial = this.level.tutorial;
     if (!tutorial) return;
     this.state = 'tutorial';
 
     const { width, height } = this.scale;
-    const shade = this.add.rectangle(0, 0, width, height, 0x1a1c2c, 0.88).setOrigin(0, 0);
+    const shade = this.add.rectangle(0, 0, width, height, 0x1a1c2c, 0.9).setOrigin(0, 0).setInteractive();
     const title = this.add
-      .text(width / 2, 80, tutorial.title, {
-        ...FONT,
-        fontSize: '40px',
+      .text(width / 2, this.isPortrait ? 92 : 76, tutorial.title, {
+        ...DISPLAY_FONT,
+        fontSize: this.isPortrait ? '24px' : '30px',
         color: '#feae34',
         stroke: '#1a1c2c',
         strokeThickness: 6,
+        align: 'center',
+        wordWrap: { width: width - 48 },
       })
       .setOrigin(0.5);
-    const firstIconX = width / 2 - ((tutorial.icons.length - 1) * TUTORIAL_ICON_SPACING) / 2;
+    const iconSpacing = this.isPortrait
+      ? Math.min(115, (width - 88) / Math.max(1, tutorial.icons.length - 1))
+      : TUTORIAL_ICON_SPACING;
+    const iconScale = this.isPortrait ? 3 : GAME_CONFIG.roadworksSpriteScale;
+    const firstIconX = width / 2 - ((tutorial.icons.length - 1) * iconSpacing) / 2;
+    const iconsY = this.isPortrait ? 200 : 176;
     const icons = tutorial.icons.map((key, i) =>
-      this.add.image(firstIconX + i * TUTORIAL_ICON_SPACING, 180, key).setScale(GAME_CONFIG.roadworksSpriteScale),
+      this.add.image(firstIconX + i * iconSpacing, iconsY, key).setScale(iconScale),
     );
     const text = this.add
-      .text(width / 2, 250, tutorial.text, { ...FONT, fontSize: '20px', color: '#ffffff', align: 'center', lineSpacing: 6 })
+      .text(width / 2, this.isPortrait ? 286 : 246, tutorial.text, {
+        ...UI_FONT_REGULAR,
+        fontSize: this.isPortrait ? '17px' : '19px',
+        color: '#ffffff',
+        align: 'center',
+        lineSpacing: 7,
+        wordWrap: { width: width - 48 },
+      })
       .setOrigin(0.5, 0);
     const hint = this.add
-      .text(width / 2, height - 70, 'Enter — понятно, поехали!', {
-        ...FONT,
-        fontSize: '22px',
+      .text(width / 2, height - 86, this.isMobileUi ? 'ПОНЯТНО, ПОЕХАЛИ!' : 'Enter — понятно, поехали!', {
+        ...DISPLAY_FONT,
+        fontSize: this.isPortrait ? '15px' : '17px',
         color: '#1a1c2c',
         backgroundColor: '#fee761',
-        padding: { x: 14, y: 8 },
+        padding: { x: 22, y: 12 },
       })
-      .setOrigin(0.5);
+      .setOrigin(0.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', () => this.dismissTutorial(this.time.now));
 
     this.tutorialPanel = this.add.container(0, 0, [shade, title, ...icons, text, hint]).setDepth(28);
   }
 
   private handleTutorialInput(time: number): void {
+    if (Phaser.Input.Keyboard.JustDown(this.menuKey)) {
+      this.exitToMenu();
+      return;
+    }
     if (!Phaser.Input.Keyboard.JustDown(this.nextKey)) return;
+    this.dismissTutorial(time);
+  }
 
+  private dismissTutorial(time: number): void {
     this.seenTutorials.add(this.levelIndex);
     this.tutorialPanel?.destroy();
     this.tutorialPanel = undefined;
@@ -452,7 +1466,10 @@ export class GameScene extends Phaser.Scene {
   private updateCountdown(time: number): void {
     const left = this.raceStartAt - time;
     if (left > 0) {
-      this.centerText.setText(`${this.level.name}\n\n${Math.ceil(left / 1000)}`).setVisible(true);
+      this.centerText
+        .setY(this.scale.height / 2 - 40)
+        .setText(`${this.level.name}\n\n${Math.ceil(left / 1000)}`)
+        .setVisible(true);
       return;
     }
 
@@ -468,42 +1485,156 @@ export class GameScene extends Phaser.Scene {
     return this.cursors[dir].isDown || this.wasd[dir].isDown;
   }
 
+  private tryActivateNitro(time: number): void {
+    if (time < this.nitroReadyAt) return;
+    this.nitroUntil = time + GAME_CONFIG.nitroDurationMs;
+    this.nitroReadyAt = time + GAME_CONFIG.nitroCooldownMs;
+    this.nitroWasReady = false;
+    this.showPopup(this.player.x, this.player.y - 50, '⚡ НИТРО!', '#fee761');
+  }
+
   private updateSpeed(time: number, seconds: number): void {
-    if (Phaser.Input.Keyboard.JustDown(this.nitroKey) && time >= this.nitroReadyAt) {
-      this.nitroUntil = time + GAME_CONFIG.nitroDurationMs;
-      this.nitroReadyAt = time + GAME_CONFIG.nitroCooldownMs;
-      this.showPopup(this.player.x, this.player.y - 50, 'НИТРО!', '#94e2ff');
+    if (Phaser.Input.Keyboard.JustDown(this.nitroKey)) {
+      this.tryActivateNitro(time);
     }
 
+    const isGas = this.isDown('up') || this.gasPointerId !== null;
+    const isBrake = this.isDown('down') || this.brakePointerId !== null;
     const hasNitro = time < this.nitroUntil;
-    const maxSpeed = hasNitro ? this.rules.maxSpeed * GAME_CONFIG.nitroSpeedBonus : this.rules.maxSpeed;
+    const maxSpeed = hasNitro
+      ? Math.min(this.rules.maxSpeed * GAME_CONFIG.nitroSpeedBonus, MAX_NITRO_SPEED_PX)
+      : Math.min(this.rules.maxSpeed, MAX_PLAYER_SPEED_PX);
 
     if (hasNitro) this.speed += GAME_CONFIG.nitroAcceleration * seconds;
-    else if (this.isDown('up')) this.speed += GAME_CONFIG.acceleration * this.rules.accelerationFactor * seconds;
-    else if (this.isDown('down')) this.speed -= GAME_CONFIG.brake * seconds;
+    else if (isBrake) this.speed -= GAME_CONFIG.brake * seconds;
+    else if (isGas) this.speed += GAME_CONFIG.acceleration * this.rules.accelerationFactor * seconds;
     else this.speed -= GAME_CONFIG.coastSlowdown * seconds;
 
-    // после нитро скорость плавно возвращается к обычному пределу
+    // после нитро скорость плавно возвращается к обычному пределу (до 180 км/ч)
     if (this.speed > maxSpeed) this.speed = Math.max(maxSpeed, this.speed - GAME_CONFIG.brake * seconds);
-    this.speed = Math.max(0, this.speed);
+    this.speed = Phaser.Math.Clamp(this.speed, 0, MAX_NITRO_SPEED_PX);
   }
 
   private steer(seconds: number): void {
-    let dx = 0;
-    if (this.isDown('left')) dx -= 1;
-    if (this.isDown('right')) dx += 1;
+    let keyDx = 0;
+    if (this.isDown('left')) keyDx -= 1;
+    if (this.isDown('right')) keyDx += 1;
 
-    this.player.x += dx * GAME_CONFIG.steerSpeed * seconds;
-    this.player.angle = dx * STEER_TILT_DEG;
+    if (keyDx !== 0) {
+      this.player.x = this.clampCarX(this.player.x + keyDx * GAME_CONFIG.steerSpeed * seconds);
+      this.player.angle = keyDx * STEER_TILT_DEG;
+      return;
+    }
 
-    const half = this.player.displayWidth / 2;
-    this.player.x = Phaser.Math.Clamp(this.player.x, this.roadLeft + half, this.roadLeft + ROAD_WIDTH - half);
+    if (this.joystickAxis !== 0) {
+      const move = this.joystickAxis * GAME_CONFIG.steerSpeed * JOYSTICK_STEER_MULTIPLIER * seconds;
+      this.player.x = this.clampCarX(this.player.x + move);
+      this.player.angle = this.joystickAxis * STEER_TILT_DEG;
+      return;
+    }
+
+    this.player.angle = Phaser.Math.Linear(this.player.angle, 0, Math.min(1, seconds * 14));
   }
 
-  private updatePlayerLook(time: number): void {
+  private updatePlayerLook(time: number, _seconds: number): void {
     const isInvulnerable = time < this.invulnerableUntil;
     // мигание после удара
-    this.player.setAlpha(isInvulnerable && Math.floor(time / 100) % 2 === 0 ? 0.3 : 1);
+    const visibleAlpha = isInvulnerable && Math.floor(time / 100) % 2 === 0 ? 0.3 : 1;
+    this.player.setAlpha(visibleAlpha);
+
+    // Синхронизируем тень, фары, стоп-сигнал и пламя нитро с машиной игрока
+    this.playerShadow
+      .setPosition(this.player.x + SHADOW_OFFSET_X, this.player.y + SHADOW_OFFSET_Y)
+      .setAngle(this.player.angle)
+      .setAlpha(visibleAlpha);
+
+    const rad = Phaser.Math.DegToRad(this.player.angle);
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const hasNitro = time < this.nitroUntil;
+    const speedRatio = Phaser.Math.Clamp(this.speed / MAX_PLAYER_SPEED_PX, 0, 1);
+    const beamBaseScaleY = this.phase === 2 ? 1.18 : 1;
+    const beamScaleY = beamBaseScaleY + speedRatio * 0.08 + (hasNitro ? 0.08 : 0);
+    this.positionPlayerHeadlights(this.player.angle, beamScaleY);
+
+    const rearOffset = this.player.displayHeight * 0.48;
+    const isBraking = (this.isDown('down') || this.brakePointerId !== null) && this.speed > 40;
+    this.playerBrakeGlow
+      .setPosition(this.player.x - sin * rearOffset, this.player.y + cos * rearOffset)
+      .setAngle(this.player.angle)
+      .setAlpha(isBraking ? 0.85 : 0);
+
+    this.nitroFlame.setVisible(hasNitro);
+    if (hasNitro) {
+      const flicker = 0.85 + Math.sin(time * 0.05) * 0.25;
+      this.nitroFlame
+        .setPosition(this.player.x - sin * (rearOffset + 2), this.player.y + cos * (rearOffset + 2))
+        .setAngle(this.player.angle)
+        .setScale(0.9 + Math.random() * 0.25, flicker);
+
+      if (time >= this.nitroSparkAt) {
+        this.nitroSparkAt = time + 45;
+        this.spawnExhaustSpark();
+      }
+    }
+  }
+
+  /** Выравнивает конусы фар и блики линз точно по передним углам выбранной машины. */
+  private positionPlayerHeadlights(angleDeg: number, beamScaleY: number): void {
+    const rad = Phaser.Math.DegToRad(angleDeg);
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const noseOffset = this.player.displayHeight * 0.43;
+    const lampSpread = this.player.displayWidth * 0.29;
+
+    const leftX = this.player.x + sin * noseOffset - cos * lampSpread;
+    const leftY = this.player.y - cos * noseOffset - sin * lampSpread;
+    const rightX = this.player.x + sin * noseOffset + cos * lampSpread;
+    const rightY = this.player.y - cos * noseOffset + sin * lampSpread;
+
+    this.playerLightLeft
+      .setPosition(leftX, leftY)
+      .setAngle(angleDeg - HEADLIGHT_TOE_OUT_DEG)
+      .setScale(1, beamScaleY);
+    this.playerLightRight
+      .setPosition(rightX, rightY)
+      .setAngle(angleDeg + HEADLIGHT_TOE_OUT_DEG)
+      .setScale(1, beamScaleY);
+    this.playerFlareLeft.setPosition(leftX, leftY).setAngle(angleDeg);
+    this.playerFlareRight.setPosition(rightX, rightY).setAngle(angleDeg);
+  }
+
+  private spawnExhaustSpark(): void {
+    const x = this.player.x + Phaser.Math.Between(-8, 8);
+    const y = this.player.y + 42;
+    const color = Math.random() < 0.5 ? 0x94e2ff : 0xfee761;
+    const spark = this.add.image(x, y, 'spark').setTint(color).setScale(1.4).setDepth(2.5);
+    this.tweens.add({
+      targets: spark,
+      x: x + Phaser.Math.Between(-16, 16),
+      y: y + Phaser.Math.Between(46, 90),
+      alpha: 0,
+      scale: 0.3,
+      duration: 240,
+      onComplete: () => spark.destroy(),
+    });
+  }
+
+  private updateSpeedLines(time: number, seconds: number): void {
+    const hasNitro = time < this.nitroUntil;
+    const speedRatio = Phaser.Math.Clamp(this.speed / this.rules.maxSpeed, 0, 1.35);
+    const targetAlpha = hasNitro ? 0.5 : speedRatio > 0.72 ? (speedRatio - 0.72) * 0.65 : 0;
+    const fallSpeed = this.speed * (hasNitro ? 2.8 : 1.7);
+    const { height } = this.scale;
+
+    for (const line of this.speedLines) {
+      line.setAlpha(targetAlpha);
+      if (targetAlpha <= 0.01) continue;
+      line.y += fallSpeed * seconds;
+      if (line.y - line.height / 2 > height) {
+        line.y = -line.height;
+      }
+    }
   }
 
   // --- Мир: прокрутка и препятствия ---
@@ -528,12 +1659,33 @@ export class GameScene extends Phaser.Scene {
       obstacle.sprite.y += (this.speed - obstacle.speed) * seconds;
     }
 
+    this.preventTrafficOverlap();
+
+    for (const obstacle of this.obstacles) {
+      if (obstacle.shadow) {
+        obstacle.shadow
+          .setPosition(obstacle.sprite.x + SHADOW_OFFSET_X, obstacle.sprite.y + SHADOW_OFFSET_Y)
+          .setAngle(obstacle.sprite.angle);
+      }
+      if (obstacle.lights) {
+        for (const light of obstacle.lights) {
+          light.sprite.setPosition(obstacle.sprite.x + light.offsetX, obstacle.sprite.y + light.offsetY);
+        }
+      }
+    }
+
     // убираем всё, что уехало за экран. Сверху уезжают только машины быстрее игрока:
     // дорожные работы появляются целиком далеко над экраном и сами едут вниз
     this.obstacles = this.obstacles.filter((obstacle) => {
       const y = obstacle.sprite.y;
       const isGone = y > height + DESPAWN_MARGIN || (obstacle.speed > 0 && y < SPAWN_Y - DESPAWN_MARGIN);
-      if (isGone) obstacle.sprite.destroy();
+      if (isGone) {
+        obstacle.sprite.destroy();
+        obstacle.shadow?.destroy();
+        if (obstacle.lights) {
+          for (const light of obstacle.lights) light.sprite.destroy();
+        }
+      }
       return !isGone;
     });
   }
@@ -543,7 +1695,8 @@ export class GameScene extends Phaser.Scene {
   /** Над верхним домиком каждой стороны освободилось место — ставим новый, случайный. */
   private spawnBuildings(): void {
     const set = this.level.buildings;
-    if (!set) return;
+    // В узком портретном режиме обочина слишком узкая для домиков — не ставим их поверх трассы
+    if (!set || this.roadLeft < 100) return;
     for (const side of [0, 1]) {
       // нижний край следующего домика: над предыдущим или, в самом начале, у низа экрана
       let bottom = (this.lastBuilding[side]?.getTopCenter().y ?? this.scale.height) - this.buildingGap[side]!;
@@ -619,7 +1772,10 @@ export class GameScene extends Phaser.Scene {
     const x = this.laneCenter(lane);
     // <= : конус на разметке занимает обе соседние полосы, чтобы рядом не появилась «стена»
     return !this.obstacles.some(
-      (obstacle) => Math.abs(obstacle.sprite.x - x) <= this.laneWidth / 2 && obstacle.sprite.y < FREE_LANE_ZONE_Y,
+      (obstacle) =>
+        obstacle.sprite.y < FREE_LANE_ZONE_Y &&
+        (Math.abs(obstacle.sprite.x - x) <= this.laneWidth / 2 ||
+          (obstacle.targetX !== undefined && Math.abs(obstacle.targetX - x) <= this.laneWidth / 2)),
     );
   }
 
@@ -656,11 +1812,13 @@ export class GameScene extends Phaser.Scene {
     return this.laneCenter(lane) + Phaser.Math.Between(-maxOffset, maxOffset);
   }
 
-  /** Разметка слева или справа от полосы, если соседняя полоса тоже свободна; иначе undefined. */
-  private freeLineX(lane: number): number | undefined {
+  /** Разметка слева или справа от полосы, если соседняя полоса свободна (и того же направления для машин). */
+  private freeLineX(lane: number, sameDirectionOnly = false): number | undefined {
+    const isOncoming = lane < this.rules.oncomingLanes;
+    const sameSide = (neighbor: number) => !sameDirectionOnly || neighbor < this.rules.oncomingLanes === isOncoming;
     const lines: number[] = [];
-    if (lane > 0 && this.isLaneFree(lane - 1)) lines.push(lane); // линия между lane-1 и lane
-    if (lane < LANE_COUNT - 1 && this.isLaneFree(lane + 1)) lines.push(lane + 1); // между lane и lane+1
+    if (lane > 0 && sameSide(lane - 1) && this.isLaneFree(lane - 1)) lines.push(lane); // линия между lane-1 и lane
+    if (lane < LANE_COUNT - 1 && sameSide(lane + 1) && this.isLaneFree(lane + 1)) lines.push(lane + 1); // между lane и lane+1
     if (lines.length === 0) return undefined;
     return this.roadLeft + Phaser.Utils.Array.GetRandom(lines) * this.laneWidth;
   }
@@ -670,21 +1828,110 @@ export class GameScene extends Phaser.Scene {
     const color = Phaser.Utils.Array.GetRandom(TRAFFIC_COLORS);
     const key = carTextureKey(color);
 
-    // машина едет либо по разметке, либо со случайным сдвигом внутри полосы — не строго по центру
+    // машина едет либо по разметке (внутри своей стороны дороги), либо со сдвигом внутри полосы
     const halfWidth = (this.textures.getFrame(key).width * GAME_CONFIG.trafficCarScale) / 2;
-    const lineX = Math.random() < GAME_CONFIG.lineCarChance ? this.freeLineX(lane) : undefined;
+    const lineX = Math.random() < GAME_CONFIG.lineCarChance ? this.freeLineX(lane, true) : undefined;
     const x = lineX ?? this.randomXInLane(lane, halfWidth);
 
+    const shadow = this.add.image(x + SHADOW_OFFSET_X, SPAWN_Y + SHADOW_OFFSET_Y, 'car-shadow').setDepth(1.8);
     const sprite = this.add
       .image(x, SPAWN_Y, key)
       .setScale(GAME_CONFIG.trafficCarScale)
       .setDepth(2)
       .setFlipY(isOncoming);
+    const lights = this.createTrafficLights(x, SPAWN_Y, sprite.displayWidth, sprite.displayHeight, isOncoming);
 
     const speed = isOncoming
       ? -this.rules.oncomingSpeed
       : Phaser.Math.Between(this.rules.trafficMinSpeed, this.rules.trafficMaxSpeed);
-    this.obstacles.push({ sprite, speed });
+    this.obstacles.push({ sprite, shadow, lights, speed, baseSpeed: speed, isCar: true, isOncoming });
+  }
+
+  /** Создаёт фары встречных машин и габариты/свет попутного трафика. */
+  private createTrafficLights(
+    x: number,
+    y: number,
+    carW: number,
+    carH: number,
+    isOncoming: boolean,
+  ): TrafficLight[] {
+    const isEvening = this.phase === 2;
+    const lampSpread = carW * 0.29;
+    const noseOffset = carH * 0.42;
+
+    if (isOncoming) {
+      const beamAlpha = isEvening ? ONCOMING_BEAM_PHASE2_ALPHA : ONCOMING_BEAM_DAY_ALPHA;
+      const flareAlpha = isEvening ? TRAFFIC_FLARE_PHASE2_ALPHA : TRAFFIC_FLARE_DAY_ALPHA;
+      const beamScaleY = isEvening ? 0.82 : 0.64;
+
+      const leftBeam = this.add
+        .image(x - lampSpread, y + noseOffset, 'headlight-beam')
+        .setOrigin(0.5, 1)
+        .setAngle(180 + HEADLIGHT_TOE_OUT_DEG)
+        .setScale(0.72, beamScaleY)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setAlpha(beamAlpha)
+        .setDepth(2.2);
+      const rightBeam = this.add
+        .image(x + lampSpread, y + noseOffset, 'headlight-beam')
+        .setOrigin(0.5, 1)
+        .setAngle(180 - HEADLIGHT_TOE_OUT_DEG)
+        .setScale(0.72, beamScaleY)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setAlpha(beamAlpha)
+        .setDepth(2.2);
+      const leftFlare = this.add
+        .image(x - lampSpread, y + noseOffset, 'headlight-flare')
+        .setScale(0.78)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setAlpha(flareAlpha)
+        .setDepth(2.35);
+      const rightFlare = this.add
+        .image(x + lampSpread, y + noseOffset, 'headlight-flare')
+        .setScale(0.78)
+        .setBlendMode(Phaser.BlendModes.ADD)
+        .setAlpha(flareAlpha)
+        .setDepth(2.35);
+
+      return [
+        { sprite: leftBeam, offsetX: -lampSpread, offsetY: noseOffset, kind: 'oncomingBeam' },
+        { sprite: rightBeam, offsetX: lampSpread, offsetY: noseOffset, kind: 'oncomingBeam' },
+        { sprite: leftFlare, offsetX: -lampSpread, offsetY: noseOffset, kind: 'flare' },
+        { sprite: rightFlare, offsetX: lampSpread, offsetY: noseOffset, kind: 'flare' },
+      ];
+    }
+
+    const beamAlpha = isEvening ? TRAFFIC_BEAM_PHASE2_ALPHA : TRAFFIC_BEAM_DAY_ALPHA;
+    const tailAlpha = isEvening ? TRAFFIC_TAIL_PHASE2_ALPHA : TRAFFIC_TAIL_DAY_ALPHA;
+
+    const leftBeam = this.add
+      .image(x - lampSpread, y - noseOffset, 'headlight-beam')
+      .setOrigin(0.5, 1)
+      .setAngle(-HEADLIGHT_TOE_OUT_DEG)
+      .setScale(0.65, 0.56)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(beamAlpha)
+      .setDepth(1.92);
+    const rightBeam = this.add
+      .image(x + lampSpread, y - noseOffset, 'headlight-beam')
+      .setOrigin(0.5, 1)
+      .setAngle(HEADLIGHT_TOE_OUT_DEG)
+      .setScale(0.65, 0.56)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(beamAlpha)
+      .setDepth(1.92);
+    const tailGlow = this.add
+      .image(x, y + carH * 0.46, 'brake-glow')
+      .setScale(0.92, 0.72)
+      .setBlendMode(Phaser.BlendModes.ADD)
+      .setAlpha(tailAlpha)
+      .setDepth(2.15);
+
+    return [
+      { sprite: leftBeam, offsetX: -lampSpread, offsetY: -noseOffset, kind: 'trafficBeam' },
+      { sprite: rightBeam, offsetX: lampSpread, offsetY: -noseOffset, kind: 'trafficBeam' },
+      { sprite: tailGlow, offsetX: 0, offsetY: carH * 0.46, kind: 'tail' },
+    ];
   }
 
   // --- Дорожные работы ---
@@ -739,10 +1986,221 @@ export class GameScene extends Phaser.Scene {
   /** Попутные машины в перекрытой полосе перестраиваются в полосу объезда, а не едут сквозь технику. */
   private moveTrafficOutOfLane(lane: number, detourLane: number): void {
     const laneX = this.laneCenter(lane);
+    const targetX = this.laneCenter(detourLane);
     for (const obstacle of this.obstacles) {
-      const isTraffic = obstacle.speed > 0 && !obstacle.fixed;
-      if (!isTraffic || Math.abs(obstacle.sprite.x - laneX) >= this.laneWidth * 0.75) continue;
-      this.tweens.add({ targets: obstacle.sprite, x: this.laneCenter(detourLane), duration: DETOUR_MS });
+      if (!obstacle.isCar || obstacle.isOncoming) continue;
+      if (Math.abs(obstacle.sprite.x - laneX) >= this.laneWidth * 0.75) continue;
+      obstacle.targetX = targetX;
+    }
+  }
+
+  // --- Поведение трафика: объезд конусов, ремонта и более медленных машин ---
+
+  /**
+   * Машины-препятствия замечают помехи на своей траектории (конусы, барьеры, другие машины),
+   * плавно перестраиваются в свободную полосу своей стороны дороги или притормаживают за помехой.
+   */
+  private updateTrafficAvoidance(seconds: number): void {
+    for (const car of this.obstacles) {
+      if (!car.isCar || car.fixed || car.decor) continue;
+
+      const baseSpeed = car.baseSpeed ?? car.speed;
+      const ahead = this.findObstacleAhead(car, car.sprite.x);
+
+      if (ahead) {
+        const isOncoming = Boolean(car.isOncoming);
+        const alreadyDodging =
+          car.targetX !== undefined &&
+          Math.abs(car.targetX - ahead.obstacle.sprite.x) >
+            (car.sprite.displayWidth + ahead.obstacle.sprite.displayWidth) / 2 + TRAFFIC_SIDE_CLEARANCE_PX;
+
+        if (!alreadyDodging) {
+          const safeX = this.findSafeDetourX(car, ahead.obstacle);
+          if (safeX !== undefined) car.targetX = safeX;
+        }
+
+        // Пока путь спереди ещё перекрыт — плавно снижаем скорость до скорости помехи
+        const targetSpeed = isOncoming ? Math.min(0, ahead.obstacle.speed) : Math.max(0, ahead.obstacle.speed);
+        const isClosing = isOncoming ? car.speed < targetSpeed : car.speed > targetSpeed;
+        if (isClosing) {
+          const brakeStep = TRAFFIC_BRAKE_ACCEL * seconds;
+          car.speed = isOncoming
+            ? Math.min(targetSpeed, car.speed + brakeStep)
+            : Math.max(targetSpeed, car.speed - brakeStep);
+        }
+      } else {
+        // Путь свободен — плавно возвращаем машине её крейсерскую скорость
+        const accelStep = TRAFFIC_RESUME_ACCEL * seconds;
+        if (car.isOncoming) {
+          car.speed = Math.max(baseSpeed, car.speed - accelStep);
+        } else {
+          car.speed = Math.min(baseSpeed, car.speed + accelStep);
+        }
+      }
+
+      this.steerTrafficCar(car, seconds);
+    }
+  }
+
+  /** Ищет ближайшее не-декор препятствие прямо перед машиной в направлении её движения. */
+  private findObstacleAhead(car: Obstacle, checkX: number): { obstacle: Obstacle; gap: number } | undefined {
+    const isOncoming = Boolean(car.isOncoming);
+    const carHalfW = car.sprite.displayWidth / 2;
+    const carHalfH = car.sprite.displayHeight / 2;
+    let closest: { obstacle: Obstacle; gap: number } | undefined;
+
+    for (const other of this.obstacles) {
+      if (other === car || other.decor) continue;
+      const otherHalfW = other.sprite.displayWidth / 2;
+      if (Math.abs(other.sprite.x - checkX) >= carHalfW + otherHalfW + TRAFFIC_SIDE_CLEARANCE_PX) continue;
+
+      const otherHalfH = other.sprite.displayHeight / 2;
+      const rawDist = isOncoming ? other.sprite.y - car.sprite.y : car.sprite.y - other.sprite.y;
+      const gap = rawDist - (carHalfH + otherHalfH);
+      if (gap < -carHalfH * 0.5 || gap > TRAFFIC_LOOKAHEAD_PX) continue;
+
+      if (!closest || gap < closest.gap) closest = { obstacle: other, gap };
+    }
+
+    return closest;
+  }
+
+  /** Подбирает свободную полосу (или безопасный боковой сдвиг) на своей стороне дороги для объезда помехи. */
+  private findSafeDetourX(car: Obstacle, blocker: Obstacle): number | undefined {
+    const isOncoming = Boolean(car.isOncoming);
+    const minLane = isOncoming ? 0 : this.rules.oncomingLanes;
+    const maxLane = isOncoming ? this.rules.oncomingLanes - 1 : LANE_COUNT - 1;
+    if (minLane > maxLane) return undefined;
+
+    const currentLane = Phaser.Math.Clamp(
+      Math.floor((car.sprite.x - this.roadLeft) / this.laneWidth),
+      minLane,
+      maxLane,
+    );
+
+    // Сортируем полосы своей стороны дороги по близости к текущей полосе
+    const candidates: number[] = [];
+    for (let lane = minLane; lane <= maxLane; lane++) {
+      if (lane === currentLane || this.isLaneClosed(lane)) continue;
+      candidates.push(lane);
+    }
+    candidates.sort((a, b) => Math.abs(a - currentLane) - Math.abs(b - currentLane));
+
+    const minY = Math.min(car.sprite.y, blocker.sprite.y) - TRAFFIC_LANE_CHECK_Y;
+    const maxY = Math.max(car.sprite.y, blocker.sprite.y) + TRAFFIC_LANE_CHECK_Y;
+
+    for (const lane of candidates) {
+      const targetX = this.laneCenter(lane);
+      if (this.isCorridorClear(car, targetX, minY, maxY)) return targetX;
+    }
+
+    // Если соседняя полоса занята, а помеха узкая (например, конус) — пробуем объехать со сдвигом в своей стороне дороги
+    const carHalfW = car.sprite.displayWidth / 2;
+    const blockerHalfW = blocker.sprite.displayWidth / 2;
+    const sideMinX = this.roadLeft + minLane * this.laneWidth + carHalfW + 4;
+    const sideMaxX = this.roadLeft + (maxLane + 1) * this.laneWidth - carHalfW - 4;
+    const dodgeOffset = carHalfW + blockerHalfW + TRAFFIC_SIDE_CLEARANCE_PX + 6;
+    const lateralOptions = [blocker.sprite.x - dodgeOffset, blocker.sprite.x + dodgeOffset].filter(
+      (x) => x >= sideMinX && x <= sideMaxX,
+    );
+    lateralOptions.sort((a, b) => Math.abs(a - car.sprite.x) - Math.abs(b - car.sprite.x));
+
+    for (const targetX of lateralOptions) {
+      if (this.isCorridorClear(car, targetX, minY, maxY)) return targetX;
+    }
+
+    return undefined;
+  }
+
+  /** Проверяет, нет ли других препятствий (или едущих туда машин) в вертикальном коридоре вокруг targetX. */
+  private isCorridorClear(car: Obstacle, targetX: number, minY: number, maxY: number): boolean {
+    const carHalfW = car.sprite.displayWidth / 2;
+    for (const other of this.obstacles) {
+      if (other === car || other.decor) continue;
+      if (other.sprite.y < minY || other.sprite.y > maxY) continue;
+      const otherHalfW = other.sprite.displayWidth / 2;
+      const minXGap = carHalfW + otherHalfW + TRAFFIC_SIDE_CLEARANCE_PX;
+      if (Math.abs(other.sprite.x - targetX) < minXGap) return false;
+      if (other.targetX !== undefined && Math.abs(other.targetX - targetX) < minXGap) return false;
+    }
+    return true;
+  }
+
+  /** Плавно ведёт машину трафика к targetX с лёгким наклоном кузова (не задевая соседей сбоку). */
+  private steerTrafficCar(car: Obstacle, seconds: number): void {
+    if (car.targetX === undefined) {
+      car.sprite.angle = Phaser.Math.Linear(car.sprite.angle, 0, Math.min(1, seconds * 12));
+      return;
+    }
+
+    const diff = car.targetX - car.sprite.x;
+    const step = TRAFFIC_STEER_SPEED * seconds;
+    const reached = Math.abs(diff) <= step;
+    const nextX = reached ? car.targetX : car.sprite.x + Math.sign(diff) * step;
+
+    if (!this.isSideMoveClear(car, nextX)) {
+      car.sprite.angle = Phaser.Math.Linear(car.sprite.angle, 0, Math.min(1, seconds * 12));
+      return;
+    }
+
+    car.sprite.x = nextX;
+    if (reached) {
+      car.targetX = undefined;
+      car.sprite.angle = 0;
+    } else {
+      const dir = Math.sign(diff);
+      car.sprite.angle = dir * (car.isOncoming ? -TRAFFIC_TILT_DEG : TRAFFIC_TILT_DEG);
+    }
+  }
+
+  /** Проверяет, что боковой шаг в nextX не приведёт к наложению на соседнее препятствие. */
+  private isSideMoveClear(car: Obstacle, nextX: number): boolean {
+    const carHalfW = car.sprite.displayWidth / 2;
+    const carHalfH = car.sprite.displayHeight / 2;
+    for (const other of this.obstacles) {
+      if (other === car || other.decor) continue;
+      const otherHalfH = other.sprite.displayHeight / 2;
+      if (Math.abs(other.sprite.y - car.sprite.y) >= carHalfH + otherHalfH + 4) continue;
+      const otherHalfW = other.sprite.displayWidth / 2;
+      const minX = carHalfW + otherHalfW + 4;
+      const currentlyClear = Math.abs(other.sprite.x - car.sprite.x) >= minX;
+      const nextBlocked = Math.abs(other.sprite.x - nextX) < minX;
+      if (currentlyClear && nextBlocked) return false;
+    }
+    return true;
+  }
+
+  /** Жёсткая защита: не даёт машине трафика физически наехать сквозь препятствие прямо перед ней. */
+  private preventTrafficOverlap(): void {
+    for (const car of this.obstacles) {
+      if (!car.isCar || car.fixed || car.decor) continue;
+
+      const isOncoming = Boolean(car.isOncoming);
+      const carHalfW = car.sprite.displayWidth / 2;
+      const carHalfH = car.sprite.displayHeight / 2;
+
+      for (const other of this.obstacles) {
+        if (other === car || other.decor) continue;
+        const otherHalfW = other.sprite.displayWidth / 2;
+        if (Math.abs(other.sprite.x - car.sprite.x) >= (carHalfW + otherHalfW) * 0.92) continue;
+
+        const otherHalfH = other.sprite.displayHeight / 2;
+        const minDistY = carHalfH + otherHalfH + TRAFFIC_MIN_GAP_PX;
+
+        if (!isOncoming) {
+          const dist = car.sprite.y - other.sprite.y;
+          if (dist >= (carHalfH + otherHalfH) * 0.35 && dist < minDistY) {
+            car.sprite.y = other.sprite.y + minDistY;
+            car.speed = Math.min(car.speed, Math.max(0, other.speed));
+          }
+        } else {
+          const dist = other.sprite.y - car.sprite.y;
+          if (dist >= (carHalfH + otherHalfH) * 0.35 && dist < minDistY) {
+            car.sprite.y = other.sprite.y - minDistY;
+            car.speed = Math.max(car.speed, Math.min(0, other.speed));
+          }
+        }
+      }
     }
   }
 
@@ -770,10 +2228,35 @@ export class GameScene extends Phaser.Scene {
     this.invulnerableUntil = time + GAME_CONFIG.invulnerableMs;
     this.cameras.main.shake(200, 0.012);
     this.cameras.main.flash(150, 228, 59, 68);
+    this.spawnImpactSparks((this.player.x + hit.sprite.x) / 2, (this.player.y + hit.sprite.y) / 2);
     this.showPopup(this.player.x, this.player.y - 50, 'БАМ! -1 ♥', '#ff4d4d');
     this.knockAway(hit);
 
     if (this.lives <= 0) this.crashOut();
+  }
+
+  /** Веер ярких пиксельных искр при столкновении. */
+  private spawnImpactSparks(x: number, y: number): void {
+    const colors = [0xfee761, 0xf77622, 0xff4d4d, 0xffffff];
+    for (let i = 0; i < 12; i++) {
+      const angle = Phaser.Math.FloatBetween(0, Math.PI * 2);
+      const dist = Phaser.Math.Between(30, 88);
+      const spark = this.add
+        .image(x, y, 'spark')
+        .setTint(Phaser.Utils.Array.GetRandom(colors))
+        .setScale(Phaser.Math.FloatBetween(1.1, 2.2))
+        .setDepth(14);
+      this.tweens.add({
+        targets: spark,
+        x: x + Math.cos(angle) * dist,
+        y: y + Math.sin(angle) * dist,
+        alpha: 0,
+        scale: 0.2,
+        duration: Phaser.Math.Between(240, 420),
+        ease: 'Quad.Out',
+        onComplete: () => spark.destroy(),
+      });
+    }
   }
 
   /** Сбитое препятствие отлетает в сторону и исчезает; тяжёлое (техника, барьер) только вздрагивает. */
@@ -784,6 +2267,10 @@ export class GameScene extends Phaser.Scene {
     }
 
     this.obstacles = this.obstacles.filter((other) => other !== obstacle);
+    obstacle.shadow?.destroy();
+    if (obstacle.lights) {
+      for (const light of obstacle.lights) light.sprite.destroy();
+    }
     const side = obstacle.sprite.x < this.player.x ? -1 : 1;
     this.tweens.add({
       targets: obstacle.sprite,
@@ -814,6 +2301,34 @@ export class GameScene extends Phaser.Scene {
     for (const item of this.scenery) item.setTint(PHASE_2_ROAD_TINT); // вечер и на обочине, и на асфальте
     this.cameras.main.flash(300, 254, 174, 52);
 
+    // Плавное сгущение вечерних сумерек и усиление света фар игрока и трафика
+    this.tweens.add({ targets: this.eveningOverlay, alpha: 0.24, duration: 900 });
+    this.tweens.add({
+      targets: [this.playerLightLeft, this.playerLightRight],
+      alpha: HEADLIGHT_PHASE2_ALPHA,
+      duration: 900,
+    });
+    this.tweens.add({
+      targets: [this.playerFlareLeft, this.playerFlareRight],
+      alpha: HEADLIGHT_FLARE_PHASE2_ALPHA,
+      scale: 1.15,
+      duration: 900,
+    });
+    for (const obstacle of this.obstacles) {
+      if (!obstacle.lights) continue;
+      for (const light of obstacle.lights) {
+        const targetAlpha =
+          light.kind === 'oncomingBeam'
+            ? ONCOMING_BEAM_PHASE2_ALPHA
+            : light.kind === 'trafficBeam'
+              ? TRAFFIC_BEAM_PHASE2_ALPHA
+              : light.kind === 'flare'
+                ? TRAFFIC_FLARE_PHASE2_ALPHA
+                : TRAFFIC_TAIL_PHASE2_ALPHA;
+        this.tweens.add({ targets: light.sprite, alpha: targetAlpha, duration: 900 });
+      }
+    }
+
     // надпись «ФАЗА 2» выпрыгивает, держится и исчезает
     this.phaseBanner.setVisible(true).setAlpha(1).setScale(0.5);
     this.tweens.add({ targets: this.phaseBanner, scale: 1, duration: 300, ease: 'Back.Out' });
@@ -838,32 +2353,178 @@ export class GameScene extends Phaser.Scene {
 
   private finishLevel(): void {
     this.state = 'finished';
+    this.resetMobileInputs();
     this.forgetKeyPresses();
     this.player.setAlpha(1).setAngle(0);
+    this.resetPlayerEffects();
 
-    const previousBest = this.bestTimes[this.levelIndex];
-    const isRecord = previousBest === undefined || this.raceTime < previousBest;
-    if (isRecord) this.bestTimes[this.levelIndex] = this.raceTime;
-    this.totalTime += this.raceTime;
+    const car = findCar((this.registry.get('carId') as string | undefined) ?? loadSelectedCarId());
+    const nickname = (this.registry.get('nickname') as string | undefined) ?? loadNickname() ?? DEFAULT_NICKNAME;
+    const runTime = this.raceTime;
+    const levelIdx = this.levelIndex;
+    this.totalTime += runTime;
+    const isLastLevel = levelIdx >= LEVELS.length - 1;
 
-    const recordLine = isRecord ? 'НОВЫЙ РЕКОРД!' : `Рекорд: ${formatTime(previousBest)}`;
-    const isLastLevel = this.levelIndex >= LEVELS.length - 1;
+    // Сразу показываем время и текущий онлайн топ-3, пока идёт сохранение в облако
+    this.renderFinishCard(runTime, isLastLevel, 'Синхронизация с онлайн-таблицей...', getLevelLeaderboard(levelIdx));
+    this.updateHud(this.time.now);
 
-    if (isLastLevel) {
-      this.centerText.setText(
-        `ПОБЕДА!\n\nВремя уровня: ${formatTime(this.raceTime)}\n${recordLine}\n` +
-          `Общее время: ${formatTime(this.totalTime)}\n\nR — сыграть снова   M — гараж`,
-      );
+    void this.saveAndRenderOnlineFinish(levelIdx, nickname, runTime, car.name, isLastLevel);
+  }
+
+  private async saveAndRenderOnlineFinish(
+    levelIdx: number,
+    nickname: string,
+    runTime: number,
+    carName: string,
+    isLastLevel: boolean,
+  ): Promise<void> {
+    const saved: RecordResult = await submitOnlineLevelResult(levelIdx, nickname, runTime, carName);
+    if (!this.scene.isActive() || this.state !== 'finished') return;
+
+    this.levelBestTime = saved.bestTimeMs;
+    this.finishActionBtn?.destroy();
+    this.finishActionBtn = undefined;
+
+    let recordLine: string;
+    if (saved.status === 'saved' && saved.rank === 1) {
+      recordLine = `НОВЫЙ ОНЛАЙН-РЕКОРД! 1 место (${nickname})`;
+    } else if (saved.status === 'saved' && saved.rank !== null) {
+      recordLine = `ОНЛАЙН ТОП-3: ${saved.rank} место (${nickname})`;
+    } else if (saved.status === 'auth-required' && saved.rank !== null) {
+      recordLine = `Время на ${saved.rank} место онлайн Топ-3!\nВойди через Google, чтобы записать рекорд`;
+    } else if (saved.status === 'auth-required') {
+      recordLine = `Онлайн-рекорд: ${formatTime(saved.bestTimeMs)} (войди в Google для записи)`;
+    } else if (saved.status === 'error') {
+      recordLine = `Нет связи с онлайн-таблицей · Рекорд: ${formatTime(saved.bestTimeMs)}`;
     } else {
-      this.centerText.setText(
-        `ФИНИШ!\n\nВремя: ${formatTime(this.raceTime)}\n${recordLine}\n\nEnter — следующий уровень`,
-      );
+      recordLine = `Онлайн-рекорд уровня: ${formatTime(saved.bestTimeMs)}`;
     }
-    this.centerText.setVisible(true);
+
+    this.renderFinishCard(runTime, isLastLevel, recordLine, saved.entries);
+
+    if (saved.status === 'auth-required' && saved.rank !== null) {
+      const btnY = Math.min(this.scale.height - 34, this.centerText.getBottomCenter().y + 84);
+      const btn = this.add
+        .text(this.scale.width / 2, btnY, 'ВОЙТИ (GOOGLE) И ЗАПИСАТЬ РЕКОРД', {
+          ...DISPLAY_FONT,
+          fontSize: '12px',
+          color: '#121524',
+          backgroundColor: '#fee761',
+          padding: { x: 18, y: 11 },
+        })
+        .setOrigin(0.5)
+        .setDepth(22)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerover', () => btn.setBackgroundColor('#fff08a'))
+        .on('pointerout', () => btn.setBackgroundColor('#fee761'))
+        .on('pointerdown', () => {
+          btn.setText('ВХОД В GOOGLE...');
+          void signInWithGoogle().then((user) => {
+            if (!this.scene.isActive() || this.state !== 'finished') return;
+            if (user) {
+              void this.saveAndRenderOnlineFinish(levelIdx, nickname, runTime, carName, isLastLevel);
+            } else {
+              btn.setText('ВОЙТИ (GOOGLE) И ЗАПИСАТЬ РЕКОРД');
+            }
+          });
+        });
+      this.finishActionBtn = btn;
+    }
+
     this.updateHud(this.time.now);
   }
 
+  private clearResultButtons(): void {
+    for (const btn of this.resultButtons) btn.destroy();
+    this.resultButtons = [];
+  }
+
+  private renderResultButtons(
+    y: number,
+    actions: Array<{ label: string; primary?: boolean; onClick: () => void }>,
+  ): void {
+    this.clearResultButtons();
+    const gap = this.isPortrait ? 10 : 12;
+    const padX = this.isPortrait ? 14 : 18;
+    const buttons = actions.map((action) => {
+      const baseBg = action.primary ? '#fee761' : '#26314d';
+      const hoverBg = action.primary ? '#fff08a' : '#364468';
+      const btn = this.add
+        .text(0, y, action.label, {
+          ...DISPLAY_FONT,
+          fontSize: this.isPortrait ? '11px' : '12px',
+          color: action.primary ? '#121524' : '#ffffff',
+          backgroundColor: baseBg,
+          padding: { x: padX, y: 12 },
+        })
+        .setOrigin(0.5)
+        .setDepth(22)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerover', () => btn.setBackgroundColor(hoverBg))
+        .on('pointerout', () => btn.setBackgroundColor(baseBg))
+        .on('pointerdown', action.onClick);
+      return btn;
+    });
+
+    const totalWidth = buttons.reduce((sum, btn) => sum + btn.width, 0) + gap * Math.max(0, buttons.length - 1);
+    let cursorX = this.scale.width / 2 - totalWidth / 2;
+    for (const btn of buttons) {
+      btn.setX(cursorX + btn.width / 2);
+      cursorX += btn.width + gap;
+      this.resultButtons.push(btn);
+    }
+  }
+
+  private renderFinishCard(
+    runTime: number,
+    isLastLevel: boolean,
+    recordLine: string,
+    entries: Array<{ nickname: string; timeMs: number }>,
+  ): void {
+    const top3Lines =
+      entries.length > 0
+        ? entries.map((entry, idx) => `${idx + 1}. ${entry.nickname} — ${formatTime(entry.timeMs)}`).join('\n')
+        : 'Пока нет записей';
+
+    this.centerText.setY(this.scale.height / 2 - (this.isPortrait ? 90 : 74));
+
+    if (isLastLevel) {
+      this.centerText.setText(
+        `ПОБЕДА!\n\nВремя уровня: ${formatTime(runTime)}\n${recordLine}\n` +
+          `Общее время: ${formatTime(this.totalTime)}\n\nОнлайн Топ-3 уровня:\n${top3Lines}`,
+      );
+    } else {
+      this.centerText.setText(
+        `ФИНИШ!\n\nВремя: ${formatTime(runTime)}\n${recordLine}\n\nОнлайн Топ-3 уровня:\n${top3Lines}`,
+      );
+    }
+    this.centerText.setVisible(true);
+
+    const rowY = Math.min(this.scale.height - 86, this.centerText.getBottomCenter().y + 32);
+    if (isLastLevel) {
+      this.renderResultButtons(rowY, [
+        { label: this.isMobileUi ? 'СНОВА' : 'СНОВА [R]', primary: true, onClick: () => this.goToLevel(0) },
+        { label: this.isMobileUi ? 'ГАРАЖ' : 'ГАРАЖ [M]', onClick: () => this.scene.start('ShopScene') },
+        { label: this.isMobileUi ? 'МЕНЮ' : 'МЕНЮ [Q]', onClick: () => this.exitToMenu() },
+      ]);
+    } else {
+      this.renderResultButtons(rowY, [
+        {
+          label: this.isMobileUi ? 'ДАЛЬШЕ →' : 'ДАЛЬШЕ [Enter]',
+          primary: true,
+          onClick: () => this.goToLevel(this.levelIndex + 1),
+        },
+        { label: this.isMobileUi ? 'МЕНЮ' : 'МЕНЮ [Q]', onClick: () => this.exitToMenu() },
+      ]);
+    }
+  }
+
   private handleFinishedInput(): void {
+    if (Phaser.Input.Keyboard.JustDown(this.menuKey)) {
+      this.exitToMenu();
+      return;
+    }
     const isLastLevel = this.levelIndex >= LEVELS.length - 1;
     if (isLastLevel && Phaser.Input.Keyboard.JustDown(this.restartKey)) {
       this.goToLevel(0);
@@ -876,12 +2537,47 @@ export class GameScene extends Phaser.Scene {
 
   private crashOut(): void {
     this.state = 'crashed';
+    this.resetMobileInputs();
     this.forgetKeyPresses();
+    this.finishActionBtn?.destroy();
+    this.finishActionBtn = undefined;
     this.player.setAlpha(1).setAngle(0).setTint(0x5d5d5d);
+    this.resetPlayerEffects(true);
     this.updateHud(this.time.now);
     this.centerText
-      .setText(`АВАРИЯ!\n\nПроехано: ${Math.floor(this.progress() * 100)}%\n\nR — заново   M — гараж`)
+      .setY(this.scale.height / 2 - (this.isPortrait ? 86 : 54))
+      .setText(`АВАРИЯ!\n\nПроехано: ${Math.floor(this.progress() * 100)}%`)
       .setVisible(true);
+
+    const rowY = Math.min(this.scale.height - 64, this.centerText.getBottomCenter().y + 38);
+    this.renderResultButtons(rowY, [
+      { label: this.isMobileUi ? 'ЗАНОВО' : 'ЗАНОВО [R]', primary: true, onClick: () => this.goToLevel(this.levelIndex) },
+      { label: this.isMobileUi ? 'ГАРАЖ' : 'ГАРАЖ [M]', onClick: () => this.scene.start('ShopScene') },
+      { label: this.isMobileUi ? 'МЕНЮ' : 'МЕНЮ [Q]', onClick: () => this.exitToMenu() },
+    ]);
+  }
+
+  private resetPlayerEffects(dimHeadlights = false): void {
+    this.nitroFlame.setVisible(false);
+    this.playerBrakeGlow.setAlpha(0);
+    this.playerShadow
+      .setPosition(this.player.x + SHADOW_OFFSET_X, this.player.y + SHADOW_OFFSET_Y)
+      .setAngle(0)
+      .setAlpha(1);
+    this.positionPlayerHeadlights(0, this.phase === 2 ? 1.18 : 1);
+    if (dimHeadlights) {
+      this.playerLightLeft.setAlpha(0.1);
+      this.playerLightRight.setAlpha(0.1);
+      this.playerFlareLeft.setAlpha(0.18);
+      this.playerFlareRight.setAlpha(0.18);
+    }
+  }
+
+  private exitToMenu(): void {
+    // Если выходим из паузы, возвращаем анимации и твины в активное состояние
+    this.tweens.resumeAll();
+    this.anims.resumeAll();
+    this.scene.start('MenuScene');
   }
 
   /**
@@ -901,23 +2597,85 @@ export class GameScene extends Phaser.Scene {
   }
 
   private updateHud(time: number): void {
-    const best = this.bestTimes[this.levelIndex];
-    this.timeText.setText(`Время ${formatTime(this.raceTime)}` + (best !== undefined ? `\nРекорд ${formatTime(best)}` : ''));
-    this.speedText.setText(`${Math.round(this.speed * SPEED_TO_KMH)} км/ч`);
-    this.livesText.setText('♥'.repeat(Math.max(this.lives, 0)));
+    const best = this.levelBestTime;
+    this.timeText.setText(formatTime(this.raceTime));
+    this.recordText.setText(best !== undefined ? `РЕКОРД  ${formatTime(best)}` : 'РЕКОРД  --');
+
+    const speedKmh = Math.min(GAME_CONFIG.nitroMaxSpeedKmh, Math.round(this.speed * GAME_CONFIG.speedToKmh));
+    const speedRatio = Phaser.Math.Clamp(speedKmh / GAME_CONFIG.nitroMaxSpeedKmh, 0, 1);
+    const hasNitro = time < this.nitroUntil;
+    const speedColor = hasNitro ? 0xfee761 : speedKmh >= 160 ? 0xfeae34 : 0x38bdf8;
+    this.speedText.setText(`${speedKmh}`).setColor(hasNitro ? '#fee761' : '#ffffff');
+    this.speedAccentBar.setFillStyle(speedColor);
+    this.speedBarFill.setDisplaySize(this.speedBarWidth * speedRatio, 4).setFillStyle(speedColor);
+
+    this.livesText.setText('♥ '.repeat(Math.max(this.lives, 0)).trim());
 
     const cooldownLeft = Math.max(0, this.nitroReadyAt - time);
-    this.nitroText.setText(cooldownLeft > 0 ? `Нитро ${(cooldownLeft / 1000).toFixed(1)}с` : 'Нитро готово');
-    this.nitroText.setColor(cooldownLeft > 0 ? '#8b9bb4' : '#94e2ff');
+    const rechargeMs = Math.max(1, GAME_CONFIG.nitroCooldownMs - GAME_CONFIG.nitroDurationMs);
+    const innerBarW = this.nitroBarWidth - 2;
+    const innerBarH = this.nitroBarHeight - 4;
 
-    const top = this.progressMarker.getData('top') as number;
-    const bottom = this.progressMarker.getData('bottom') as number;
-    this.progressMarker.y = bottom - (bottom - top) * this.progress();
+    if (hasNitro) {
+      const remainRatio = Phaser.Math.Clamp((this.nitroUntil - time) / GAME_CONFIG.nitroDurationMs, 0, 1);
+      const pulse = 0.88 + Math.sin(time * 0.025) * 0.12;
+      this.nitroText.setText('АКТИВНО!').setColor('#fee761');
+      this.nitroPctText.setText(`${Math.ceil(remainRatio * 100)}%`).setColor('#fee761');
+      this.nitroBarFill.setDisplaySize(innerBarW * remainRatio, innerBarH).setFillStyle(0xfee761).setAlpha(pulse);
+      this.nitroCardBg.setStrokeStyle(2, 0xfee761, 1);
+      this.nitroAccentBar.setFillStyle(0xfee761);
+      this.nitroSpaceBg.setFillStyle(0xfee761).setStrokeStyle(1, 0xfff3a1);
+      this.nitroSpaceLabel.setColor('#0f1424');
+    } else if (cooldownLeft > 0) {
+      const chargeRatio = Phaser.Math.Clamp(1 - cooldownLeft / rechargeMs, 0, 1);
+      this.nitroText.setText(`ЗАРЯД ${(cooldownLeft / 1000).toFixed(1)}с`).setColor('#cbd5e1');
+      this.nitroPctText.setText(`${Math.floor(chargeRatio * 100)}%`).setColor('#94a3b8');
+      this.nitroBarFill.setDisplaySize(innerBarW * chargeRatio, innerBarH).setFillStyle(0x60a5fa).setAlpha(0.85);
+      this.nitroCardBg.setStrokeStyle(1.5, 0x475569, 0.9);
+      this.nitroAccentBar.setFillStyle(0x475569);
+      this.nitroSpaceBg.setFillStyle(0x1b2540).setStrokeStyle(1, 0x475569);
+      this.nitroSpaceLabel.setColor('#64748b');
+    } else {
+      if (!this.nitroWasReady && this.state === 'racing') {
+        this.nitroWasReady = true;
+        this.showPopup(this.player.x, this.player.y - 54, '⚡ НИТРО ГОТОВО!', '#7dd3fc');
+        this.tweens.add({
+          targets: this.nitroCard,
+          scale: 1.06,
+          duration: 130,
+          yoyo: true,
+          ease: 'Quad.Out',
+        });
+      }
+      const readyGlow = 0.84 + Math.sin(time * 0.009) * 0.16;
+      this.nitroText.setText('ГОТОВО!').setColor('#7dd3fc');
+      this.nitroPctText.setText('100%').setColor('#7dd3fc');
+      this.nitroBarFill.setDisplaySize(innerBarW, innerBarH).setFillStyle(0x38bdf8).setAlpha(readyGlow);
+      this.nitroCardBg.setStrokeStyle(2, 0x38bdf8, readyGlow);
+      this.nitroAccentBar.setFillStyle(0x38bdf8);
+      this.nitroSpaceBg.setFillStyle(0x38bdf8).setStrokeStyle(1, 0xbae6fd);
+      this.nitroSpaceLabel.setColor('#0f1424');
+    }
+
+    const progress = this.progress();
+    if (this.isPortrait) {
+      const left = this.progressMarker.getData('left') as number;
+      const right = this.progressMarker.getData('right') as number;
+      const filledW = (right - left) * progress;
+      this.progressMarker.x = left + filledW;
+      this.progressFill.setDisplaySize(filledW, 6).setFillStyle(this.phase === 2 ? 0xfeae34 : 0x63c74d);
+    } else {
+      const top = this.progressMarker.getData('top') as number;
+      const bottom = this.progressMarker.getData('bottom') as number;
+      const filledHeight = (bottom - top) * progress;
+      this.progressMarker.y = bottom - filledHeight;
+      this.progressFill.setDisplaySize(8, filledHeight).setFillStyle(this.phase === 2 ? 0xfeae34 : 0x63c74d);
+    }
   }
 
   private showPopup(x: number, y: number, message: string, color: string): void {
     const text = this.add
-      .text(x, y, message, { ...FONT, fontSize: '24px', color, stroke: '#1a1c2c', strokeThickness: 4 })
+      .text(x, y, message, { ...DISPLAY_FONT, fontSize: '20px', color, stroke: '#1a1c2c', strokeThickness: 4 })
       .setOrigin(0.5)
       .setDepth(15);
 
@@ -929,12 +2687,4 @@ export class GameScene extends Phaser.Scene {
       onComplete: () => text.destroy(),
     });
   }
-}
-
-function formatTime(ms: number | undefined): string {
-  if (ms === undefined) return '--';
-  const totalSeconds = ms / 1000;
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = (totalSeconds % 60).toFixed(1).padStart(4, '0');
-  return `${minutes}:${seconds}`;
 }

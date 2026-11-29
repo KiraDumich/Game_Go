@@ -29,13 +29,13 @@ export type LevelTutorial = {
 export const LEVELS: LevelConfig[] = [
   {
     name: 'Уровень 1 — Загородное шоссе',
-    length: 14000,
-    maxSpeed: 520,
+    length: 11000,
+    maxSpeed: 350, // 140 км/ч (с нитро до 175 км/ч)
     accelerationFactor: 1,
-    spawnGap: 260,
+    spawnGap: 240,
     coneChance: 0.45,
-    trafficMinSpeed: 160,
-    trafficMaxSpeed: 260,
+    trafficMinSpeed: 130,
+    trafficMaxSpeed: 210,
     oncomingLanes: 0,
     oncomingSpeed: 0,
     roadworks: 0,
@@ -44,46 +44,44 @@ export const LEVELS: LevelConfig[] = [
     theme: {
       side: 0x3e8948,
       sideDark: 0x265c42,
-      curbA: 0xffffff,
-      curbB: 0xe43b44,
+      curb: 0x9aa6b8,
       asphalt: 0x3a4466,
       line: 0xffffff,
     },
   },
   {
     name: 'Уровень 2 — Пустынная трасса',
-    length: 20000,
-    maxSpeed: 600,
-    accelerationFactor: 0.6, // разгон плавнее: до максимума ~4 с вместо ~2.5 с
-    spawnGap: 260, // препятствия так же редко, как на 1-м уровне
+    length: 15500,
+    maxSpeed: 375, // 150 км/ч (фаза 2: 165 км/ч, с нитро до 180 км/ч)
+    accelerationFactor: 0.65, // разгон плавнее
+    spawnGap: 240, // препятствия так же редко, как на 1-м уровне
     coneChance: 0.3,
-    trafficMinSpeed: 200,
-    trafficMaxSpeed: 320,
+    trafficMinSpeed: 150,
+    trafficMaxSpeed: 240,
     oncomingLanes: 2, // обе полосы за двойной сплошной
-    oncomingSpeed: 170,
+    oncomingSpeed: 150,
     roadworks: 0,
     phase2: true, // вторая волна (вечер) с середины трассы — только на этом уровне
     buildings: 'desert',
     theme: {
       side: 0xe4a672,
       sideDark: 0xb86f50,
-      curbA: 0xffffff,
-      curbB: 0xf77622,
+      curb: 0xc29b75,
       asphalt: 0x5a6988,
       line: 0xfee761,
     },
   },
   {
     name: 'Уровень 3 — Ремонт трассы',
-    length: 20000,
-    maxSpeed: 600,
+    length: 15500,
+    maxSpeed: 375, // 150 км/ч (с нитро до 180 км/ч)
     accelerationFactor: 1,
-    spawnGap: 230,
+    spawnGap: 220,
     coneChance: 0.35,
-    trafficMinSpeed: 180,
-    trafficMaxSpeed: 300,
+    trafficMinSpeed: 140,
+    trafficMaxSpeed: 230,
     oncomingLanes: 2, // обе полосы за двойной сплошной
-    oncomingSpeed: 230,
+    oncomingSpeed: 180,
     roadworks: 3,
     phase2: false,
     buildings: 'industrial',
@@ -103,8 +101,7 @@ export const LEVELS: LevelConfig[] = [
       // на скорости мерцают и утомляют глаза
       side: 0x6d7c98,
       sideDark: 0x627089,
-      curbA: 0xffffff,
-      curbB: 0xf77622,
+      curb: 0x8f9bb0,
       asphalt: 0x3a4466,
       line: 0xfee761, // жёлтая временная разметка — как на ремонте
     },
@@ -114,11 +111,17 @@ export const LEVELS: LevelConfig[] = [
 // --- Фаза 2: числа баланса — в gameConfig.ts (phase2*) ---
 export const PHASE_2_ROAD_TINT = 0x8a96d8; // трасса темнеет — наступает вечер
 
+/** Абсолютный потолок обычной скорости в px/с, соответствующий GAME_CONFIG.maxSpeedKmh. */
+export const MAX_PLAYER_SPEED_PX = GAME_CONFIG.maxSpeedKmh / GAME_CONFIG.speedToKmh;
+
+/** Потолок скорости во время рывка нитро в px/с, соответствующий GAME_CONFIG.nitroMaxSpeedKmh. */
+export const MAX_NITRO_SPEED_PX = GAME_CONFIG.nitroMaxSpeedKmh / GAME_CONFIG.speedToKmh;
+
 /** Правила уровня с поправками второй фазы. Сам уровень не меняется. */
 export function withPhase2(level: LevelConfig): LevelConfig {
   return {
     ...level,
-    maxSpeed: level.maxSpeed * GAME_CONFIG.phase2SpeedFactor,
+    maxSpeed: Math.min(level.maxSpeed * GAME_CONFIG.phase2SpeedFactor, MAX_PLAYER_SPEED_PX),
     spawnGap: level.spawnGap * GAME_CONFIG.phase2SpawnGapFactor,
     oncomingLanes: level.oncomingLanes + GAME_CONFIG.phase2ExtraOncomingLanes,
     oncomingSpeed: Math.max(level.oncomingSpeed, GAME_CONFIG.phase2MinOncomingSpeed),

@@ -1,0 +1,69 @@
+{
+  "entities": {
+    "LeaderboardSlot": {
+      "title": "LeaderboardSlot",
+      "description": "A single ranked Top-3 record slot for one of the three racing levels.",
+      "type": "object",
+      "properties": {
+        "levelIndex": {
+          "type": "integer",
+          "description": "Zero-based level index (0, 1, or 2)."
+        },
+        "place": {
+          "type": "integer",
+          "description": "Rank position in the Top-3 table (1, 2, or 3)."
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10,
+          "description": "Public player display nickname (up to 10 characters)."
+        },
+        "timeMs": {
+          "type": "integer",
+          "description": "Completed race time in milliseconds (bounded between 5000 and 3600000)."
+        },
+        "carName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Display name of the car used during the record run."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the verified player who recorded or shifted this slot."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this slot was created or improved."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Always true; explicitly marks the leaderboard slot as public non-PII data."
+        }
+      },
+      "required": [
+        "levelIndex",
+        "place",
+        "nickname",
+        "timeMs",
+        "carName",
+        "updatedByUid",
+        "updatedAt",
+        "isPublic"
+      ]
+    }
+  },
+  "firestore": {
+    "/leaderboardSlots/{slotId}": {
+      "schema": {
+        "$ref": "#/entities/LeaderboardSlot"
+      },
+      "description": "Global online Top-3 leaderboard slots (fixed IDs level_0_place_1 through level_2_place_3). Non-deletable and strictly faster on update."
+    }
+  }
+}
