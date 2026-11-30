@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { getDeviceType, track, type ObstacleAnalyticsKind } from '../analytics';
 import { loadBuildingAssets, pickBuildingKey, type BuildingSet } from './buildings';
 import { findCar, loadCarAssets, loadSelectedCarId } from './cars';
 import { DISPLAY_FONT, UI_FONT, UI_FONT_REGULAR } from './fonts';
@@ -140,6 +141,8 @@ export class GameScene extends Phaser.Scene {
   private phase: 1 | 2 = 1;
   private levelIndex = 0;
   private totalTime = 0;
+  private selectedCarId = '';
+  private lastHitObstacle: ObstacleAnalyticsKind = 'cone';
   private levelBestTime?: number;
   private seenTutorials = new Set<number>(); // подсказка уровня показывается один раз за сессию
 
@@ -262,6 +265,7 @@ export class GameScene extends Phaser.Scene {
     this.rules = this.level;
     this.levelBestTime = getLevelBestTime(this.levelIndex);
     this.phase = 1; // каждый уровень начинается с фазы 1, с середины трассы — фаза 2
+    this.lastHitObstacle = 'cone';
     this.obstacles = [];
     this.scenery = [];
     this.speedLines = [];
@@ -338,7 +342,7 @@ export class GameScene extends Phaser.Scene {
     }
 
     if (this.state === 'crashed') {
-      if (Phaser.Input.Keyboard.JustDown(this.restartKey)) this.goToLevel(this.levelIndex);
+      if (Phaser.Input.Keyboard.JustDown(this.restartKey)) this.restartFromResult(this.levelIndex, 'crash');
       else if (Phaser.Input.Keyboard.JustDown(this.garageKey)) this.scene.start('ShopScene');
       else if (Phaser.Input.Keyboard.JustDown(this.menuKey)) this.exitToMenu();
       return;
@@ -399,6 +403,7 @@ export class GameScene extends Phaser.Scene {
 
     // машина, выбранная в гараже (ShopScene) или сохранённая в браузере
     const car = findCar((this.registry.get('carId') as string | undefined) ?? loadSelectedCarId());
+    this.selectedCarId = car.id;
     const startX = this.laneCenter(1);
     const portraitFromBottom = Phaser.Math.Clamp(
       Math.round(height * PLAYER_Y_PORTRAIT_RATIO),
@@ -1543,6 +1548,11 @@ export class GameScene extends Phaser.Scene {
     this.forgetKeyPresses(); // Space, нажатый на отсчёте, не включает нитро на старте
     this.centerText.setVisible(false);
     this.showPopup(this.scale.width / 2, this.scale.height / 2, 'GO!', '#63c74d');
+    track('race_start', {
+      level: this.levelIndex + 1,
+      car_id: this.selectedCarId,
+      device: getDeviceType(),
+    });
   }
 
   // --- Игрок ---
@@ -1558,6 +1568,11 @@ export class GameScene extends Phaser.Scene {
     this.nitroWasReady = false;
     raceSfx.playNitroBoost(GAME_CONFIG.nitroDurationMs);
     this.showPopup(this.player.x, this.player.y - 50, '⚡ НИТРО!', '#fee761');
+    track('nitro_used', {
+      level: this.levelIndex + 1,
+      phase: this.phase,
+      device: getDeviceType(),
+    });
   }
 
   private updateSpeed(time: number, seconds: number): void {
@@ -2417,6 +2432,7 @@ export class GameScene extends Phaser.Scene {
     if (!hit) return;
 
     this.lives -= 1;
+    this.lastHitObstacle = this.obstacleAnalyticsKind(hit);
     this.speed *= GAME_CONFIG.crashSpeedFactor;
     this.nitroUntil = 0;
     this.invulnerableUntil = time + GAME_CONFIG.invulnerableMs;
@@ -2433,6 +2449,12 @@ export class GameScene extends Phaser.Scene {
 
   private collisionSoundKind(obstacle: Obstacle): CollisionSoundKind {
     if (obstacle.fixed) return 'heavy';
+    if (obstacle.isCar) return 'car';
+    return 'cone';
+  }
+
+  private obstacleAnalyticsKind(obstacle: Obstacle): ObstacleAnalyticsKind {
+    if (obstacle.fixed) return 'roadworks';
     if (obstacle.isCar) return 'car';
     return 'cone';
   }
@@ -2500,6 +2522,11 @@ export class GameScene extends Phaser.Scene {
   private enterPhase2(): void {
     this.phase = 2;
     this.rules = withPhase2(this.level);
+    track('phase_2_reached', {
+      level: this.levelIndex + 1,
+      lives_left: this.lives,
+      device: getDeviceType(),
+    });
     this.road.setTint(PHASE_2_ROAD_TINT);
     for (const item of this.scenery) item.setTint(PHASE_2_ROAD_TINT); // вечер и на обочине, и на асфальте
     this.cameras.main.flash(300, 254, 174, 52);
@@ -2568,6 +2595,13 @@ export class GameScene extends Phaser.Scene {
     const levelIdx = this.levelIndex;
     this.totalTime += runTime;
     const isLastLevel = levelIdx >= LEVELS.length - 1;
+    track('level_finish', {
+      level: levelIdx + 1,
+      time_sec: Number((runTime / 1000).toFixed(1)),
+      lives_left: this.lives,
+      car_id: car.id,
+      device: getDeviceType(),
+    });
 
     // Сразу показываем время и текущий онлайн топ-3, пока идёт сохранение в облако
     this.renderFinishCard(runTime, isLastLevel, 'Синхронизация с онлайн-таблицей...', getLevelLeaderboard(levelIdx));
@@ -2708,7 +2742,7 @@ export class GameScene extends Phaser.Scene {
     const rowY = Math.min(this.scale.height - 86, this.centerText.getBottomCenter().y + 32);
     if (isLastLevel) {
       this.renderResultButtons(rowY, [
-        { label: this.isMobileUi ? 'СНОВА' : 'СНОВА [R]', primary: true, onClick: () => this.goToLevel(0) },
+        { label: this.isMobileUi ? 'СНОВА' : 'СНОВА [R]', primary: true, onClick: () => this.restartFromResult(0, 'finish') },
         { label: this.isMobileUi ? 'ГАРАЖ' : 'ГАРАЖ [M]', onClick: () => this.scene.start('ShopScene') },
         { label: this.isMobileUi ? 'МЕНЮ' : 'МЕНЮ [Q]', onClick: () => this.exitToMenu() },
       ]);
@@ -2731,7 +2765,7 @@ export class GameScene extends Phaser.Scene {
     }
     const isLastLevel = this.levelIndex >= LEVELS.length - 1;
     if (isLastLevel && Phaser.Input.Keyboard.JustDown(this.restartKey)) {
-      this.goToLevel(0);
+      this.restartFromResult(0, 'finish');
     } else if (isLastLevel && Phaser.Input.Keyboard.JustDown(this.garageKey)) {
       this.scene.start('ShopScene');
     } else if (!isLastLevel && Phaser.Input.Keyboard.JustDown(this.nextKey)) {
@@ -2749,17 +2783,38 @@ export class GameScene extends Phaser.Scene {
     this.player.setAlpha(1).setAngle(0).setTint(0x5d5d5d);
     this.resetPlayerEffects(true);
     this.updateHud(this.time.now);
+    const progressPct = Math.floor(this.progress() * 100);
+    track('game_over', {
+      level: this.levelIndex + 1,
+      phase: this.phase,
+      progress_pct: progressPct,
+      obstacle: this.lastHitObstacle,
+      device: getDeviceType(),
+    });
     this.centerText
       .setY(this.scale.height / 2 - (this.isPortrait ? 86 : 54))
-      .setText(`АВАРИЯ!\n\nПроехано: ${Math.floor(this.progress() * 100)}%`)
+      .setText(`АВАРИЯ!\n\nПроехано: ${progressPct}%`)
       .setVisible(true);
 
     const rowY = Math.min(this.scale.height - 64, this.centerText.getBottomCenter().y + 38);
     this.renderResultButtons(rowY, [
-      { label: this.isMobileUi ? 'ЗАНОВО' : 'ЗАНОВО [R]', primary: true, onClick: () => this.goToLevel(this.levelIndex) },
+      {
+        label: this.isMobileUi ? 'ЗАНОВО' : 'ЗАНОВО [R]',
+        primary: true,
+        onClick: () => this.restartFromResult(this.levelIndex, 'crash'),
+      },
       { label: this.isMobileUi ? 'ГАРАЖ' : 'ГАРАЖ [M]', onClick: () => this.scene.start('ShopScene') },
       { label: this.isMobileUi ? 'МЕНЮ' : 'МЕНЮ [Q]', onClick: () => this.exitToMenu() },
     ]);
+  }
+
+  private restartFromResult(targetLevelIndex: number, from: 'crash' | 'finish'): void {
+    track('restart', {
+      from,
+      level: this.levelIndex + 1,
+      device: getDeviceType(),
+    });
+    this.goToLevel(targetLevelIndex);
   }
 
   private resetPlayerEffects(dimHeadlights = false): void {

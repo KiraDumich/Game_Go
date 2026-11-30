@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { getDeviceType, track } from '../analytics';
 import { CARS, findCar, loadCarAssets, loadSelectedCarId, saveSelectedCarId, type CarInfo } from './cars';
 import { DISPLAY_FONT, UI_FONT, UI_FONT_REGULAR } from './fonts';
 import { NEW_RUN } from './GameScene';
@@ -35,6 +36,7 @@ export class ShopScene extends Phaser.Scene {
   private bgRoad!: Phaser.GameObjects.TileSprite;
   private cards: Card[] = [];
   private selectedIndex = 0;
+  private initialCarId = '';
   private isPortrait = false;
   private cardWidth = CARD_WIDTH;
   private cardHeight = CARD_HEIGHT;
@@ -73,6 +75,7 @@ export class ShopScene extends Phaser.Scene {
     this.add.rectangle(0, 0, width, height, 0x121524, 0.86).setOrigin(0, 0);
 
     const savedCar = findCar((this.registry.get('carId') as string | undefined) ?? loadSelectedCarId());
+    this.initialCarId = savedCar.id;
     this.selectedIndex = Math.max(0, CARS.indexOf(savedCar));
 
     this.createMenuButton(this.isPortrait ? 18 : 32, this.isPortrait ? 20 : 34);
@@ -315,19 +318,34 @@ export class ShopScene extends Phaser.Scene {
     });
   }
 
-  private saveCurrentCar(): void {
+  private saveCurrentCar(): CarInfo {
     const car = CARS[this.selectedIndex] ?? CARS[0]!;
     saveSelectedCarId(car.id);
     this.registry.set('carId', car.id);
+    return car;
+  }
+
+  private trackCarSelection(car: CarInfo, action: 'start_race' | 'back_to_menu'): void {
+    track('car_selected', {
+      car_id: car.id,
+      car_name: car.name,
+      changed: car.id !== this.initialCarId,
+      action,
+      device: getDeviceType(),
+    });
   }
 
   private goToMenu(): void {
-    this.saveCurrentCar();
+    const car = this.saveCurrentCar();
+    if (car.id !== this.initialCarId) {
+      this.trackCarSelection(car, 'back_to_menu');
+    }
     this.scene.start('MenuScene');
   }
 
   private startRace(): void {
-    this.saveCurrentCar();
+    const car = this.saveCurrentCar();
+    this.trackCarSelection(car, 'start_race');
     this.scene.start('GameScene', NEW_RUN);
   }
 }

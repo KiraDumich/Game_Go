@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { getDeviceType, track } from '../analytics';
 import { DEFAULT_CAR, findCar, loadCarAssets, loadSelectedCarId, type CarInfo } from './cars';
 import { DISPLAY_FONT, UI_FONT, UI_FONT_REGULAR } from './fonts';
 import { isVerifiedSignedIn, signInWithGoogle, signOutGoogle, subscribeAuthState } from './firebase';
@@ -293,6 +294,10 @@ export class MenuScene extends Phaser.Scene {
         this.registry.set('nickname', this.playerNickname);
         this.registry.set('nicknameEntered', true);
         this.playerNickText.setText(`ИГРОК: ${this.playerNickname}`);
+        track('nickname_saved', {
+          device: getDeviceType(),
+          is_rename: allowCancel,
+        });
         this.finishNicknamePrompt();
       },
       onCancel: () => this.finishNicknamePrompt(),
