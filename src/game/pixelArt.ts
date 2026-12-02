@@ -292,6 +292,148 @@ function makeEffectTextures(scene: Phaser.Scene): void {
     g.generateTexture('turn-signal', size, size);
     g.destroy();
   }
+
+  makeMobileControlTextures(scene);
+}
+
+const JOY_KNOB_ROWS = [
+  '.....kkkkkk.....',
+  '...kkHHHHHHkk...',
+  '..kHHBBBBBBHHk..',
+  '.kHHBBLLBBBBBBk.',
+  '.kHBBLLLBBBBBBk.',
+  'kHHBBLBBBBBBBDDk',
+  'kHBBBBBBBBBBBDDk',
+  'kHBBBBBkBBBBDDDk',
+  'kHBBBBkHkBBBDDDk',
+  'kHBBBBBkBBBBDDDk',
+  'kBBBBBBBBBBBDDDk',
+  '.kBBBBBBBBDDDDk.',
+  '.kBBBBBBBDDDDDk.',
+  '..kDDDDDDDDDDk..',
+  '...kkDDDDDDkk...',
+  '.....kkkkkk.....',
+];
+
+const JOY_CHEVRON_ROWS = [
+  '...k...',
+  '..kWk..',
+  '.kWWWk.',
+  'kWWkWWk',
+  'kkk.kkk',
+];
+
+const NITRO_BOLT_ROWS = [
+  '....kkk.',
+  '...kLLk.',
+  '..kLYLk.',
+  '.kLYYk..',
+  'kLYYYkkk',
+  'kYYYYYYk',
+  'kkkYYYk.',
+  '..kYYk..',
+  '.kYDk...',
+  '.kDk....',
+  '.kk.....',
+];
+
+/** Пиксельные текстуры мобильного кокпита: восьмиугольная база джойстика, стик, стрелки и молния нитро. */
+function makeMobileControlTextures(scene: Phaser.Scene): void {
+  makePixelTexture(
+    scene,
+    'joy-knob-idle',
+    JOY_KNOB_ROWS,
+    { k: 0x0b0e19, L: 0xffffff, H: 0xbae6fd, B: 0x38bdf8, D: 0x1d4f8f },
+    PIXEL_SIZE,
+  );
+  makePixelTexture(
+    scene,
+    'joy-knob-active',
+    JOY_KNOB_ROWS,
+    { k: 0x0b0e19, L: 0xffffff, H: 0xfff9c4, B: 0xfee761, D: 0xc27814 },
+    PIXEL_SIZE,
+  );
+  makePixelTexture(scene, 'joy-chevron', JOY_CHEVRON_ROWS, { k: 0x0b0e19, W: 0xffffff }, PIXEL_SIZE);
+  makePixelTexture(
+    scene,
+    'nitro-bolt',
+    NITRO_BOLT_ROWS,
+    { k: 0x0b0e19, L: 0xffffff, Y: 0xfee761, D: 0xe59400 },
+    PIXEL_SIZE,
+  );
+
+  if (!scene.textures.exists('joy-base')) {
+    const p = PIXEL_SIZE;
+    const grid = 44; // 44 × 4px = 176×176 px
+    const half = grid / 2;
+    const g = scene.make.graphics({}, false);
+
+    // Восьмиугольная пиксельная база джойстика в палитре интерфейса игры
+    for (let y = 0; y < grid; y++) {
+      for (let x = 0; x < grid; x++) {
+        const dx = Math.abs(x + 0.5 - half);
+        const dy = Math.abs(y + 0.5 - half);
+        const oct = Math.max(dx, dy, (dx + dy) * 0.72);
+        if (oct > 21.6) continue;
+
+        const dist = Math.hypot(dx, dy);
+        let color: number;
+        let alpha = 0.9;
+
+        if (oct > 20.4) {
+          color = 0x090d18; // внешний пиксельный контур
+          alpha = 0.96;
+        } else if (oct > 18.8) {
+          // скошенная металлическая рамка (верх-лево светлее, низ-право темнее)
+          color = x + y < grid ? 0x4b5c86 : 0x222c46;
+          alpha = 0.94;
+        } else if (oct > 17.6) {
+          color = 0x182138;
+          alpha = 0.92;
+        } else if (dist > 14.4 && dist < 15.6) {
+          color = 0x2f3e63; // внутреннее кольцо хода стика
+          alpha = 0.9;
+        } else if (dist > 8.2 && dist < 9.2) {
+          color = 0x1b2642; // средняя окружность-ориентир
+          alpha = 0.86;
+        } else {
+          color = 0x0f1424; // глубокая чаша джойстика
+          alpha = 0.84;
+        }
+
+        g.fillStyle(color, alpha);
+        g.fillRect(x * p, y * p, p, p);
+      }
+    }
+
+    // Пунктирные пиксельные оси внутри чаши (ориентир прямой и диагоналей)
+    g.fillStyle(0x283659, 0.85);
+    for (let i = -12; i <= 12; i += 2) {
+      if (Math.abs(i) < 3) continue;
+      g.fillRect((half + i - 0.5) * p, (half - 0.5) * p, p, p);
+      g.fillRect((half - 0.5) * p, (half + i - 0.5) * p, p, p);
+    }
+    // Пиксельный центр чаши
+    g.fillStyle(0x3b4a6e, 0.9);
+    g.fillRect((half - 1) * p, (half - 1) * p, p * 2, p * 2);
+
+    // 4 пиксельных заклёпки по углам корпуса
+    const rivets: Array<[number, number]> = [
+      [7, 7],
+      [grid - 9, 7],
+      [7, grid - 9],
+      [grid - 9, grid - 9],
+    ];
+    for (const [rx, ry] of rivets) {
+      g.fillStyle(0x090d18, 0.95);
+      g.fillRect(rx * p, ry * p, p * 2, p * 2);
+      g.fillStyle(0x64748b, 0.95);
+      g.fillRect(rx * p, ry * p, p, p);
+    }
+
+    g.generateTexture('joy-base', grid * p, grid * p);
+    g.destroy();
+  }
 }
 
 /** Клетчатая полоса финиша с чёткой контрастной окантовкой. */

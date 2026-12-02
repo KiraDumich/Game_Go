@@ -40,13 +40,15 @@ const PLAYER_Y_PORTRAIT_RATIO = 0.33; // доля высоты от низа э�
 const PLAYER_Y_PORTRAIT_MIN = 296;
 const PLAYER_Y_PORTRAIT_MAX = 390;
 const STEER_TILT_DEG = 10; // наклон машины при повороте
-const JOYSTICK_RADIUS = 56; // ход визуальной ручки руля влево/вправо, px
-const STEER_DRAG_GAIN = 2.2; // прямое передаточное число: сдвиг пальца × 2.2 = сдвиг машины (1 полоса ≈ 55 px пальцем)
-const STEER_TILT_VELOCITY_PX = 360; // боковая скорость (px/с), при которой кузов наклоняется на полный угол
-const MOBILE_PEDAL_COL_WIDTH = 148; // узкая вертикальная колонка слева — большой зазор между большими пальцами
-const MOBILE_PEDAL_GAP = 12;
-const MOBILE_JOYSTICK_WIDTH = 196;
-const MOBILE_JOYSTICK_HEIGHT = 148;
+const JOYSTICK_BASE_SIZE = 176; // размер пиксельной базы 2D-джойстика (44 × 4px)
+const JOYSTICK_RADIUS = 56; // максимальный ход ручки джойстика от центра, px
+const JOYSTICK_X_DEADZONE = 0.08; // небольшая мёртвая зона по X, чтобы при движении прямо машина не виляла
+const JOYSTICK_Y_DEADZONE = 0.14; // мёртвая зона по Y между газом, накатом и тормозом
+const JOYSTICK_FULL_THROTTLE_Y = 0.62; // отклонение вверх (включая диагонали вперёд-вправо/влево) даёт полный газ
+const JOYSTICK_STEER_MULTIPLIER = 1.15; // отзывчивость бокового смещения по траектории джойстика
+const JOYSTICK_SHAFT_DOTS = 4; // число пиксельных точек-индикаторов траектории от центра к ручке
+const MOBILE_NITRO_BTN_WIDTH = 144;
+const MOBILE_NITRO_BTN_HEIGHT = 136;
 
 // --- Препятствия ---
 const SPAWN_Y = -80;
@@ -203,23 +205,20 @@ export class GameScene extends Phaser.Scene {
   private helpOverlay!: Phaser.GameObjects.Container;
   private tutorialPanel?: Phaser.GameObjects.Container;
 
-  // Мобильный режим и органы управления (левая рука: газ/тормоз/нитро; правая рука: джойстик)
+  // Мобильный режим и органы управления (левая рука: кнопка ⚡ НИТРО; правая рука: 2D пиксельный джойстик)
   private isMobileUi = false;
   private isPortrait = false;
-  private gasPointerId: number | null = null;
-  private brakePointerId: number | null = null;
   private joystickPointerId: number | null = null;
   private joystickCenterX = 0;
   private joystickCenterY = 0;
-  private joystickLastPointerX = 0;
-  private joystickPendingDeltaX = 0; // прямой сдвиг пальца с прошлого кадра, px
-  private joystickKnobOffset = 0; // визуальное смещение ручки в пазу (-JOYSTICK_RADIUS..+JOYSTICK_RADIUS)
-  private gasBtnBg?: Phaser.GameObjects.Rectangle;
-  private brakeBtnBg?: Phaser.GameObjects.Rectangle;
-  private joystickKnob?: Phaser.GameObjects.Arc;
-  private joystickKnobRing?: Phaser.GameObjects.Arc;
-  private joystickLeftArrow?: Phaser.GameObjects.Text;
-  private joystickRightArrow?: Phaser.GameObjects.Text;
+  private joystickInputX = 0; // -1 (влево) .. +1 (вправо)
+  private joystickInputY = 0; // +1 (вперёд/газ) .. -1 (назад/тормоз)
+  private joystickKnob?: Phaser.GameObjects.Image;
+  private joystickShaftDots: Phaser.GameObjects.Rectangle[] = [];
+  private joystickArrowUp?: Phaser.GameObjects.Image;
+  private joystickArrowDown?: Phaser.GameObjects.Image;
+  private joystickArrowLeft?: Phaser.GameObjects.Image;
+  private joystickArrowRight?: Phaser.GameObjects.Image;
 
   private state: RaceState = 'countdown';
   private raceStartAt = 0;
@@ -294,18 +293,15 @@ export class GameScene extends Phaser.Scene {
     this.resultButtons = [];
     this.isMobileUi = isMobileScene(this);
     this.isPortrait = isPortraitScene(this);
-    this.gasPointerId = null;
-    this.brakePointerId = null;
     this.joystickPointerId = null;
-    this.joystickLastPointerX = 0;
-    this.joystickPendingDeltaX = 0;
-    this.joystickKnobOffset = 0;
-    this.gasBtnBg = undefined;
-    this.brakeBtnBg = undefined;
+    this.joystickInputX = 0;
+    this.joystickInputY = 0;
     this.joystickKnob = undefined;
-    this.joystickKnobRing = undefined;
-    this.joystickLeftArrow = undefined;
-    this.joystickRightArrow = undefined;
+    this.joystickShaftDots = [];
+    this.joystickArrowUp = undefined;
+    this.joystickArrowDown = undefined;
+    this.joystickArrowLeft = undefined;
+    this.joystickArrowRight = undefined;
 
     raceSfx.stopAllLoops();
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => raceSfx.stopAllLoops());
@@ -812,202 +808,235 @@ export class GameScene extends Phaser.Scene {
   }
 
   /**
-   * Мобильное управление двумя руками (эргономика под большие экраны — пальцы не мешают друг другу):
-   * — левая рука: вертикальная колонка у левого края — ⚡ НИТРО сверху, крупный ▲ ГАЗ по центру (повыше), ▼ ТОРМОЗ под ним;
-   * — правая рука: приподнятый виртуальный джойстик ◄ РУЛЬ ► на уровне педали ГАЗ с широким свободным зазором по центру.
+   * Мобильное управление в пиксельном стиле игры:
+   * — левая рука: крупная пиксельная аркадная кнопка ⚡ НИТРО;
+   * — правая рука: 2D пиксельный джойстик — вперёд (газ), вперёд с наклоном (движение по траектории),
+   *   в стороны (перестроение), вниз (тормоз).
    */
   private createMobileControls(): void {
     const { width, height } = this.scale;
-    const sidePad = this.isPortrait ? 12 : 16;
-    const bottomLift = this.isPortrait ? Phaser.Math.Clamp(Math.round(height * 0.08), 54, 96) : 38;
-    const baseBottom = height - bottomLift;
+    const sidePad = this.isPortrait ? 16 : 20;
+    const bottomLift = this.isPortrait ? Phaser.Math.Clamp(Math.round(height * 0.085), 58, 98) : 34;
 
-    const colW = MOBILE_PEDAL_COL_WIDTH;
-    const colCx = sidePad + colW / 2;
-    const brakeH = this.isPortrait ? 78 : 74;
-    const gasH = this.isPortrait ? 112 : 104;
-    const nitroH = 62;
-
-    const brakeCy = baseBottom - brakeH / 2;
-    const gasCy = brakeCy - brakeH / 2 - MOBILE_PEDAL_GAP - gasH / 2;
-    const nitroCy = gasCy - gasH / 2 - MOBILE_PEDAL_GAP - nitroH / 2;
-
-    // 1. Кнопка ⚡ НИТРО сверху над педалью ГАЗ
-    this.createNitroModule(colCx, nitroCy, colW, nitroH);
-
-    // 2. Педаль ▲ ГАЗ — приподнята в естественную зону большого пальца левой руки
-    this.gasBtnBg = this.add
-      .rectangle(colCx, gasCy, colW, gasH, 0x112b22, 0.86)
-      .setStrokeStyle(2.5, 0x4ade80, 0.95)
-      .setDepth(14)
-      .setInteractive({ useHandCursor: true })
-      .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-        if (this.state !== 'racing' && this.state !== 'countdown') return;
-        this.gasPointerId = pointer.id;
-        this.gasBtnBg?.setFillStyle(0x15803d, 0.96).setStrokeStyle(3, 0xbbf7d0, 1);
-      });
-
-    this.add
-      .text(colCx, gasCy - 14, '▲', {
-        ...DISPLAY_FONT,
-        fontSize: '24px',
-        color: '#86efac',
-      })
-      .setOrigin(0.5)
-      .setDepth(15);
-    this.add
-      .text(colCx, gasCy + 18, 'ГАЗ', {
-        ...DISPLAY_FONT,
-        fontSize: '15px',
-        color: '#dcfce7',
-      })
-      .setOrigin(0.5)
-      .setDepth(15);
-
-    // 3. Педаль ▼ ТОРМОЗ — прямо под педалью ГАЗ
-    this.brakeBtnBg = this.add
-      .rectangle(colCx, brakeCy, colW, brakeH, 0x2b141c, 0.84)
-      .setStrokeStyle(2, 0xf87171, 0.92)
-      .setDepth(14)
-      .setInteractive({ useHandCursor: true })
-      .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-        if (this.state !== 'racing' && this.state !== 'countdown') return;
-        this.brakePointerId = pointer.id;
-        this.brakeBtnBg?.setFillStyle(0x991b1b, 0.95).setStrokeStyle(3, 0xfca5a5, 1);
-      });
-
-    this.add
-      .text(colCx, brakeCy - 11, '▼', {
-        ...DISPLAY_FONT,
-        fontSize: '18px',
-        color: '#fca5a5',
-      })
-      .setOrigin(0.5)
-      .setDepth(15);
-    this.add
-      .text(colCx, brakeCy + 16, 'ТОРМОЗ', {
-        ...DISPLAY_FONT,
-        fontSize: '11px',
-        color: '#fecaca',
-      })
-      .setOrigin(0.5)
-      .setDepth(15);
-
-    // 4. Приподнятый виртуальный джойстик под правую руку (на одной комфортной высоте с ГАЗ)
-    const joyW = MOBILE_JOYSTICK_WIDTH;
-    const joyH = MOBILE_JOYSTICK_HEIGHT;
-    this.joystickCenterX = width - joyW / 2 - sidePad;
-    this.joystickCenterY = gasCy;
+    const joySize = JOYSTICK_BASE_SIZE;
+    this.joystickCenterX = width - sidePad - joySize / 2;
+    this.joystickCenterY = height - bottomLift - joySize / 2;
     const jx = this.joystickCenterX;
     const jy = this.joystickCenterY;
 
-    this.add
-      .rectangle(jx, jy, joyW, joyH, 0x0f1424, 0.82)
-      .setStrokeStyle(2, 0x3b4a6e, 0.95)
-      .setDepth(14);
+    // 1. Левая рука — крупная пиксельная кнопка ⚡ НИТРО на одной высоте с джойстиком
+    const nitroW = MOBILE_NITRO_BTN_WIDTH;
+    const nitroH = MOBILE_NITRO_BTN_HEIGHT;
+    const nitroCx = sidePad + nitroW / 2;
+    this.createMobileNitroButton(nitroCx, jy, nitroW, nitroH);
 
-    // Подпись джойстика и направляющий паз влево-вправо
+    // 2. Правая рука — 2D пиксельный джойстик траектории
+    this.add.image(jx, jy, 'joy-base').setDepth(14);
     this.add
-      .text(jx, jy - 52, 'РУЛЬ', {
+      .text(jx, jy - joySize / 2 - 12, 'ДЖОЙСТИК', {
         ...DISPLAY_FONT,
-        fontSize: '10px',
-        color: '#94a3b8',
+        fontSize: '9px',
+        color: '#cbd5e1',
+        stroke: '#0b0e19',
+        strokeThickness: 4,
       })
       .setOrigin(0.5)
       .setDepth(15);
 
+    const arrowDist = 60;
+    this.joystickArrowUp = this.add.image(jx, jy - arrowDist, 'joy-chevron').setDepth(14.8).setTint(0x2e5e44);
+    this.joystickArrowDown = this.add
+      .image(jx, jy + arrowDist, 'joy-chevron')
+      .setAngle(180)
+      .setDepth(14.8)
+      .setTint(0x5e2b36);
+    this.joystickArrowLeft = this.add
+      .image(jx - arrowDist, jy, 'joy-chevron')
+      .setAngle(-90)
+      .setDepth(14.8)
+      .setTint(0x334766);
+    this.joystickArrowRight = this.add
+      .image(jx + arrowDist, jy, 'joy-chevron')
+      .setAngle(90)
+      .setDepth(14.8)
+      .setTint(0x334766);
+
+    // Пиксельная линия траектории (4 квадрата от центра чаши к ручке джойстика)
+    this.joystickShaftDots = [];
+    for (let i = 0; i < JOYSTICK_SHAFT_DOTS; i++) {
+      const size = i === JOYSTICK_SHAFT_DOTS - 1 ? 10 : 8;
+      const dot = this.add
+        .rectangle(jx, jy, size, size, 0x63c74d, 0.95)
+        .setStrokeStyle(2, 0x0b0e19)
+        .setDepth(15.2)
+        .setVisible(false);
+      this.joystickShaftDots.push(dot);
+    }
+
+    this.joystickKnob = this.add.image(jx, jy, 'joy-knob-idle').setDepth(16);
+
+    // Расширенная сенсорная зона 2D-джойстика — удобно ловить большим пальцем правой руки
     this.add
-      .rectangle(jx, jy + 8, JOYSTICK_RADIUS * 2 + 28, 16, 0x172036, 0.95)
-      .setStrokeStyle(1, 0x33415f)
-      .setDepth(14.5);
-    this.add.rectangle(jx, jy + 8, 2, 22, 0x475569).setDepth(14.7);
-
-    this.joystickLeftArrow = this.add
-      .text(jx - JOYSTICK_RADIUS - 22, jy + 8, '◄', {
-        ...DISPLAY_FONT,
-        fontSize: '16px',
-        color: '#64748b',
-      })
-      .setOrigin(0.5)
-      .setDepth(15);
-    this.joystickRightArrow = this.add
-      .text(jx + JOYSTICK_RADIUS + 22, jy + 8, '►', {
-        ...DISPLAY_FONT,
-        fontSize: '16px',
-        color: '#64748b',
-      })
-      .setOrigin(0.5)
-      .setDepth(15);
-
-    this.joystickKnobRing = this.add
-      .circle(jx, jy + 8, 34, 0x38bdf8, 0.22)
-      .setStrokeStyle(2.5, 0x7dd3fc, 0.95)
-      .setDepth(15.5);
-    this.joystickKnob = this.add
-      .circle(jx, jy + 8, 24, 0x38bdf8, 0.95)
-      .setStrokeStyle(2, 0xe0f2fe, 1)
-      .setDepth(16);
-
-    // Расширенная сенсорная зона руля — машина мгновенно повторяет движение большого пальца правой руки
-    this.add
-      .rectangle(jx, jy, joyW + 24, joyH + 24, 0x000000, 0.001)
+      .rectangle(jx, jy, joySize + 44, joySize + 44, 0x000000, 0.001)
       .setDepth(16.5)
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
         if (this.state !== 'racing' && this.state !== 'countdown') return;
         this.joystickPointerId = pointer.id;
-        this.joystickLastPointerX = pointer.x;
-        this.joystickPendingDeltaX = 0;
-        this.joystickKnobOffset = Phaser.Math.Clamp(pointer.x - this.joystickCenterX, -JOYSTICK_RADIUS, JOYSTICK_RADIUS);
-        this.refreshJoystickVisual(0);
+        this.updateJoystickFromPointer(pointer.x, pointer.y);
       });
   }
 
-  private releaseGasPedal(): void {
-    this.gasPointerId = null;
-    this.gasBtnBg?.setFillStyle(0x112b22, 0.86).setStrokeStyle(2.5, 0x4ade80, 0.95);
-  }
+  /** Пиксельная аркадная кнопка ⚡ НИТРО под левый большой палец (в одном стиле с джойстиком). */
+  private createMobileNitroButton(centerX: number, centerY: number, w: number, h: number): void {
+    const padX = 12;
+    this.nitroBarWidth = w - padX * 2;
+    this.nitroBarHeight = 14;
 
-  private releaseBrakePedal(): void {
-    this.brakePointerId = null;
-    this.brakeBtnBg?.setFillStyle(0x2b141c, 0.84).setStrokeStyle(2, 0xf87171, 0.92);
+    const outerOutline = this.add.rectangle(0, 0, w + 8, h + 8, 0x090d18, 0.96);
+    this.nitroCardBg = this.add
+      .rectangle(0, 0, w, h, 0x0f1424, 0.92)
+      .setStrokeStyle(3, 0x38bdf8, 0.95)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', () => {
+        if (this.state === 'racing') this.tryActivateNitro(this.time.now);
+      });
+    this.nitroAccentBar = this.add.rectangle(0, -h / 2 + 4, w - 4, 6, 0x38bdf8);
+
+    // 4 пиксельные заклёпки по углам (как у базы джойстика)
+    const rivetOffsets: Array<[number, number]> = [
+      [-w / 2 + 10, -h / 2 + 14],
+      [w / 2 - 10, -h / 2 + 14],
+      [-w / 2 + 10, h / 2 - 10],
+      [w / 2 - 10, h / 2 - 10],
+    ];
+    const rivets = rivetOffsets.map(([rx, ry]) =>
+      this.add.rectangle(rx, ry, 4, 4, 0x64748b, 0.9).setStrokeStyle(1, 0x090d18),
+    );
+
+    const bolt = this.add.image(0, -30, 'nitro-bolt').setScale(1.15);
+    const title = this.add
+      .text(0, 6, 'НИТРО', {
+        ...DISPLAY_FONT,
+        fontSize: '13px',
+        color: '#ffffff',
+        stroke: '#090d18',
+        strokeThickness: 4,
+      })
+      .setOrigin(0.5);
+
+    this.nitroText = this.add
+      .text(0, 27, 'ЖМИ!', {
+        ...DISPLAY_FONT,
+        fontSize: '10px',
+        color: '#7dd3fc',
+      })
+      .setOrigin(0.5);
+
+    // Скрытые служебные элементы, чтобы updateHud() работал одинаково для ПК и телефона
+    this.nitroSpaceBg = this.add.rectangle(0, 0, 1, 1, 0x38bdf8).setVisible(false);
+    this.nitroSpaceLabel = this.add.text(0, 0, '', { ...DISPLAY_FONT, fontSize: '8px' }).setVisible(false);
+    this.nitroPctText = this.add.text(0, 0, '100%', { ...UI_FONT, fontSize: '10px' }).setVisible(false);
+
+    const barY = h / 2 - 20;
+    const barTrack = this.add
+      .rectangle(0, barY, this.nitroBarWidth, this.nitroBarHeight, 0x172036)
+      .setStrokeStyle(2, 0x3b4a6e);
+
+    this.nitroBarFill = this.add
+      .rectangle(-this.nitroBarWidth / 2 + 1, barY, this.nitroBarWidth - 2, this.nitroBarHeight - 4, 0x38bdf8)
+      .setOrigin(0, 0.5);
+
+    const ticks = [0.25, 0.5, 0.75].map((ratio) =>
+      this.add.rectangle(
+        -this.nitroBarWidth / 2 + this.nitroBarWidth * ratio,
+        barY,
+        2,
+        this.nitroBarHeight - 2,
+        0x090d18,
+        0.85,
+      ),
+    );
+
+    this.nitroCard = this.add
+      .container(centerX, centerY, [
+        outerOutline,
+        this.nitroCardBg,
+        this.nitroAccentBar,
+        ...rivets,
+        bolt,
+        title,
+        this.nitroText,
+        this.nitroSpaceBg,
+        this.nitroSpaceLabel,
+        this.nitroPctText,
+        barTrack,
+        this.nitroBarFill,
+        ...ticks,
+      ])
+      .setDepth(15);
   }
 
   private releaseJoystick(): void {
     this.joystickPointerId = null;
-    this.joystickPendingDeltaX = 0;
-    this.joystickKnobOffset = 0;
-    this.refreshJoystickVisual(0);
+    this.joystickInputX = 0;
+    this.joystickInputY = 0;
+    this.refreshJoystickVisual();
   }
 
   private resetMobileInputs(): void {
-    this.releaseGasPedal();
-    this.releaseBrakePedal();
     this.releaseJoystick();
   }
 
-  private updateJoystickFromPointer(pointerX: number): void {
-    const dx = pointerX - this.joystickLastPointerX;
-    this.joystickLastPointerX = pointerX;
-    if (this.state === 'racing') {
-      this.joystickPendingDeltaX += dx;
+  private updateJoystickFromPointer(pointerX: number, pointerY: number): void {
+    let dx = pointerX - this.joystickCenterX;
+    let dy = pointerY - this.joystickCenterY;
+    const dist = Math.hypot(dx, dy);
+    if (dist > JOYSTICK_RADIUS) {
+      const scale = JOYSTICK_RADIUS / dist;
+      dx *= scale;
+      dy *= scale;
     }
-    this.joystickKnobOffset = Phaser.Math.Clamp(pointerX - this.joystickCenterX, -JOYSTICK_RADIUS, JOYSTICK_RADIUS);
-    this.refreshJoystickVisual(dx);
+
+    this.joystickInputX = dx / JOYSTICK_RADIUS;
+    this.joystickInputY = -dy / JOYSTICK_RADIUS; // вверх = положительный газ, вниз = тормоз
+    this.refreshJoystickVisual();
   }
 
-  private refreshJoystickVisual(deltaX: number): void {
-    if (!this.joystickKnob || !this.joystickKnobRing) return;
-    const knobX = this.joystickCenterX + this.joystickKnobOffset;
-    const knobY = this.joystickCenterY + 8;
+  private refreshJoystickVisual(): void {
+    if (!this.joystickKnob) return;
     const isActive = this.joystickPointerId !== null;
-    this.joystickKnob.setPosition(knobX, knobY).setFillStyle(isActive ? 0xfee761 : 0x38bdf8, 0.95);
-    this.joystickKnobRing
+    const offsetX = this.joystickInputX * JOYSTICK_RADIUS;
+    const offsetY = -this.joystickInputY * JOYSTICK_RADIUS;
+    const knobX = this.joystickCenterX + offsetX;
+    const knobY = this.joystickCenterY + offsetY;
+
+    this.joystickKnob
+      .setTexture(isActive ? 'joy-knob-active' : 'joy-knob-idle')
       .setPosition(knobX, knobY)
-      .setFillStyle(isActive ? 0xfee761 : 0x38bdf8, isActive ? 0.28 : 0.2)
-      .setStrokeStyle(2.5, isActive ? 0xfff3a1 : 0x7dd3fc, 0.95);
-    this.joystickLeftArrow?.setColor(isActive && (deltaX < -0.5 || this.joystickKnobOffset < -10) ? '#fee761' : '#64748b');
-    this.joystickRightArrow?.setColor(isActive && (deltaX > 0.5 || this.joystickKnobOffset > 10) ? '#fee761' : '#64748b');
+      .setScale(isActive ? 1.04 : 1);
+
+    const magnitude = Math.hypot(this.joystickInputX, this.joystickInputY);
+    const isForward = isActive && this.joystickInputY > JOYSTICK_Y_DEADZONE;
+    const isBraking = isActive && this.joystickInputY < -JOYSTICK_Y_DEADZONE;
+    const isLeft = isActive && this.joystickInputX < -JOYSTICK_X_DEADZONE;
+    const isRight = isActive && this.joystickInputX > JOYSTICK_X_DEADZONE;
+
+    const shaftColor = isBraking ? 0xff4d5a : isForward ? 0x63c74d : 0xfee761;
+    for (let i = 0; i < this.joystickShaftDots.length; i++) {
+      const dot = this.joystickShaftDots[i]!;
+      const visible = isActive && magnitude > 0.12;
+      dot.setVisible(visible);
+      if (visible) {
+        const t = (i + 1) / (this.joystickShaftDots.length + 1);
+        dot.setPosition(this.joystickCenterX + offsetX * t, this.joystickCenterY + offsetY * t).setFillStyle(shaftColor);
+      }
+    }
+
+    this.joystickArrowUp?.setTint(isForward ? 0x63c74d : 0x2e5e44);
+    this.joystickArrowDown?.setTint(isBraking ? 0xff4d5a : 0x5e2b36);
+    this.joystickArrowLeft?.setTint(isLeft ? 0xfee761 : 0x334766);
+    this.joystickArrowRight?.setTint(isRight ? 0xfee761 : 0x334766);
   }
 
   /** Выделенный крупный индикатор НИТРО — сразу видно готовность, на мобильном это большая кнопка. */
@@ -1262,8 +1291,8 @@ export class GameScene extends Phaser.Scene {
     const items: Phaser.GameObjects.GameObject[] = [shade, card, accent, title];
 
     const bindings: Array<[string, string, boolean]> = [
-      ['ЛЕВАЯ РУКА', 'Педали ГАЗ / ТОРМОЗ и кнопка ⚡ НИТРО', true],
-      ['ПРАВАЯ РУКА', 'Джойстик ◄ РУЛЬ ► — плавное руление', true],
+      ['ЛЕВАЯ РУКА', 'Кнопка ⚡ НИТРО — быстрый рывок', true],
+      ['ПРАВАЯ РУКА', '2D-джойстик: вверх газ, вбок траектория, вниз тормоз', true],
       ['↑ / W', 'Газ — разгон машины (до 180 км/ч)', false],
       ['↓ / S', 'Тормоз — снижение скорости', false],
       ['← → / A D', 'Руль — перестроение по полосам', false],
@@ -1359,16 +1388,14 @@ export class GameScene extends Phaser.Scene {
     this.createTouchInput();
   }
 
-  /** Глобальное отслеживание мультитача: движение правого джойстика и отпускание педалей/руля. */
+  /** Глобальное отслеживание мультитача: движение правого 2D-джойстика и отпускание пальца. */
   private createTouchInput(): void {
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
       if (pointer.id !== this.joystickPointerId || !pointer.isDown) return;
-      this.updateJoystickFromPointer(pointer.x);
+      this.updateJoystickFromPointer(pointer.x, pointer.y);
     });
 
     const releasePointer = (pointer: Phaser.Input.Pointer) => {
-      if (pointer.id === this.gasPointerId) this.releaseGasPedal();
-      if (pointer.id === this.brakePointerId) this.releaseBrakePedal();
       if (pointer.id === this.joystickPointerId) this.releaseJoystick();
     };
     this.input.on('pointerup', releasePointer);
@@ -1580,17 +1607,46 @@ export class GameScene extends Phaser.Scene {
       this.tryActivateNitro(time);
     }
 
-    const isGas = this.isDown('up') || this.gasPointerId !== null;
-    const isBrake = this.isDown('down') || this.brakePointerId !== null;
+    const keyGas = this.isDown('up');
+    const keyBrake = this.isDown('down');
+    const joyThrottle =
+      this.joystickInputY > JOYSTICK_Y_DEADZONE
+        ? Phaser.Math.Clamp(
+            (this.joystickInputY - JOYSTICK_Y_DEADZONE) / (JOYSTICK_FULL_THROTTLE_Y - JOYSTICK_Y_DEADZONE),
+            0,
+            1,
+          )
+        : 0;
+    const joyBrake =
+      this.joystickInputY < -JOYSTICK_Y_DEADZONE
+        ? Phaser.Math.Clamp((-this.joystickInputY - JOYSTICK_Y_DEADZONE) / (1 - JOYSTICK_Y_DEADZONE), 0, 1)
+        : 0;
+
+    const isBrake = keyBrake || joyBrake > 0;
     const hasNitro = time < this.nitroUntil;
     const maxSpeed = hasNitro
       ? Math.min(this.rules.maxSpeed * GAME_CONFIG.nitroSpeedBonus, MAX_NITRO_SPEED_PX)
       : Math.min(this.rules.maxSpeed, MAX_PLAYER_SPEED_PX);
 
-    if (hasNitro) this.speed += GAME_CONFIG.nitroAcceleration * seconds;
-    else if (isBrake) this.speed -= GAME_CONFIG.brake * seconds;
-    else if (isGas) this.speed += GAME_CONFIG.acceleration * this.rules.accelerationFactor * seconds;
-    else this.speed -= GAME_CONFIG.coastSlowdown * seconds;
+    if (hasNitro) {
+      this.speed += GAME_CONFIG.nitroAcceleration * seconds;
+    } else if (isBrake) {
+      const brakeFactor = keyBrake ? 1 : joyBrake;
+      this.speed -= GAME_CONFIG.brake * brakeFactor * seconds;
+    } else if (keyGas || joyThrottle > 0) {
+      const throttle = keyGas ? 1 : joyThrottle;
+      const targetSpeed = maxSpeed * (0.4 + 0.6 * throttle);
+      if (this.speed <= targetSpeed) {
+        this.speed = Math.min(
+          targetSpeed,
+          this.speed + GAME_CONFIG.acceleration * this.rules.accelerationFactor * (0.55 + 0.45 * throttle) * seconds,
+        );
+      } else {
+        this.speed = Math.max(targetSpeed, this.speed - GAME_CONFIG.coastSlowdown * seconds);
+      }
+    } else {
+      this.speed -= GAME_CONFIG.coastSlowdown * seconds;
+    }
 
     // после нитро скорость плавно возвращается к обычному пределу (до 180 км/ч)
     if (this.speed > maxSpeed) this.speed = Math.max(maxSpeed, this.speed - GAME_CONFIG.brake * seconds);
@@ -1612,14 +1668,13 @@ export class GameScene extends Phaser.Scene {
       return;
     }
 
-    if (this.joystickPendingDeltaX !== 0) {
-      const moveX = this.joystickPendingDeltaX * STEER_DRAG_GAIN;
-      this.joystickPendingDeltaX = 0;
-      const prevX = this.player.x;
-      this.player.x = this.clampCarX(prevX + moveX);
-      const actualVelocity = (this.player.x - prevX) / Math.max(0.008, seconds);
-      const targetAngle = Phaser.Math.Clamp(actualVelocity / STEER_TILT_VELOCITY_PX, -1, 1) * STEER_TILT_DEG;
-      this.player.angle = Phaser.Math.Linear(this.player.angle, targetAngle, Math.min(1, seconds * 18));
+    const absX = Math.abs(this.joystickInputX);
+    if (absX > JOYSTICK_X_DEADZONE) {
+      const steerAxis = Math.sign(this.joystickInputX) * ((absX - JOYSTICK_X_DEADZONE) / (1 - JOYSTICK_X_DEADZONE));
+      const steerSpeed = GAME_CONFIG.steerSpeed * JOYSTICK_STEER_MULTIPLIER;
+      this.player.x = this.clampCarX(this.player.x + steerAxis * steerSpeed * seconds);
+      const targetAngle = steerAxis * STEER_TILT_DEG;
+      this.player.angle = Phaser.Math.Linear(this.player.angle, targetAngle, Math.min(1, seconds * 16));
       return;
     }
 
@@ -1648,7 +1703,7 @@ export class GameScene extends Phaser.Scene {
     this.positionPlayerHeadlights(this.player.angle, beamScaleY);
 
     const rearOffset = this.player.displayHeight * 0.48;
-    const isBraking = (this.isDown('down') || this.brakePointerId !== null) && this.speed > 40;
+    const isBraking = (this.isDown('down') || this.joystickInputY < -JOYSTICK_Y_DEADZONE) && this.speed > 40;
     this.playerBrakeGlow
       .setPosition(this.player.x - sin * rearOffset, this.player.y + cos * rearOffset)
       .setAngle(this.player.angle)
