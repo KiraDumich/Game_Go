@@ -73,6 +73,15 @@ export const DIRTY_DOZEN_PAYLOADS: DirtyDozenTestCase[] = [
     expected: 'PERMISSION_DENIED',
   },
   {
+    id: 51,
+    name: 'ID poisoning (out-of-range level 5 overflow)',
+    operation: 'create',
+    slotId: 'level_5_place_1',
+    auth: { uid: 'user_bob', email_verified: true },
+    payload: { ...VALID_EXISTING_SLOT, levelIndex: 5, updatedByUid: 'user_bob' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
     id: 6,
     name: 'Slot ID and payload levelIndex mismatch',
     operation: 'create',

@@ -6,6 +6,7 @@ import { NEW_RUN } from './GameScene';
 import { LEVELS } from './levels';
 import { isMobileScene, isPortraitScene } from './mobileControls';
 import { makeRoadTexture, makeSpriteTextures } from './pixelArt';
+import { raceSfx } from './soundEffects';
 
 // --- Раскладка гаража ---
 const CARD_WIDTH = 280;
@@ -147,6 +148,9 @@ export class ShopScene extends Phaser.Scene {
       .rectangle(0, 0, w, h, COLOR_CARD)
       .setStrokeStyle(3, COLOR_BORDER)
       .setInteractive({ useHandCursor: true })
+      .on('pointerover', () => {
+        if (index !== this.selectedIndex) raceSfx.playUiHover();
+      })
       .on('pointerdown', () => this.select(index));
 
     const showcaseBg = this.add.rectangle(0, showcaseCenterY, w - 24, showcaseH, 0x151a2b).setStrokeStyle(1, 0x2f3a59);
@@ -209,11 +213,13 @@ export class ShopScene extends Phaser.Scene {
       .text(leftX, this.cardCenterY, '<', style)
       .setOrigin(0.5)
       .setInteractive({ useHandCursor: true })
+      .on('pointerover', () => raceSfx.playUiHover())
       .on('pointerdown', () => this.select(this.selectedIndex - 1));
     this.arrowRight = this.add
       .text(rightX, this.cardCenterY, '>', style)
       .setOrigin(0.5)
       .setInteractive({ useHandCursor: true })
+      .on('pointerover', () => raceSfx.playUiHover())
       .on('pointerdown', () => this.select(this.selectedIndex + 1));
   }
 
@@ -254,7 +260,10 @@ export class ShopScene extends Phaser.Scene {
       })
       .setOrigin(0, 0)
       .setInteractive({ useHandCursor: true })
-      .on('pointerover', () => btn.setBackgroundColor('#3b486d'))
+      .on('pointerover', () => {
+        btn.setBackgroundColor('#3b486d');
+        raceSfx.playUiHover();
+      })
       .on('pointerout', () => btn.setBackgroundColor('#2d3754'))
       .on('pointerdown', () => this.goToMenu());
   }
@@ -270,7 +279,10 @@ export class ShopScene extends Phaser.Scene {
       })
       .setOrigin(0.5)
       .setInteractive({ useHandCursor: true })
-      .on('pointerover', () => btn.setBackgroundColor('#fff08a'))
+      .on('pointerover', () => {
+        btn.setBackgroundColor('#fff08a');
+        raceSfx.playUiHover();
+      })
       .on('pointerout', () => btn.setBackgroundColor('#fee761'))
       .on('pointerdown', () => this.startRace());
   }
@@ -278,6 +290,7 @@ export class ShopScene extends Phaser.Scene {
   private createInput(): void {
     const keyboard = this.input.keyboard;
     if (!keyboard) throw new Error('Keyboard input is unavailable.');
+    keyboard.on('keydown', () => raceSfx.unlock());
 
     keyboard.on('keydown-LEFT', () => this.select(this.selectedIndex - 1));
     keyboard.on('keydown-A', () => this.select(this.selectedIndex - 1));
@@ -290,6 +303,7 @@ export class ShopScene extends Phaser.Scene {
     // Свайп влево/вправо на мобильном для листания машин в гараже
     let swipeStartX: number | null = null;
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+      raceSfx.unlock();
       swipeStartX = pointer.x;
     });
     this.input.on('pointerup', (pointer: Phaser.Input.Pointer) => {
@@ -303,6 +317,7 @@ export class ShopScene extends Phaser.Scene {
   }
 
   private select(index: number): void {
+    raceSfx.playUiClick();
     this.selectedIndex = Phaser.Math.Wrap(index, 0, CARS.length);
     this.saveCurrentCar();
     this.highlightSelected();
@@ -336,6 +351,7 @@ export class ShopScene extends Phaser.Scene {
   }
 
   private goToMenu(): void {
+    raceSfx.playUiBack();
     const car = this.saveCurrentCar();
     if (car.id !== this.initialCarId) {
       this.trackCarSelection(car, 'back_to_menu');
@@ -344,6 +360,7 @@ export class ShopScene extends Phaser.Scene {
   }
 
   private startRace(): void {
+    raceSfx.playUiConfirm();
     const car = this.saveCurrentCar();
     this.trackCarSelection(car, 'start_race');
     this.scene.start('GameScene', NEW_RUN);

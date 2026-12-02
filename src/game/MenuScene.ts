@@ -15,9 +15,11 @@ import {
 } from './leaderboard';
 import { LEVELS, MAX_NITRO_SPEED_PX, MAX_PLAYER_SPEED_PX } from './levels';
 import { isMobileScene, isPortraitScene } from './mobileControls';
+import { showGoogleAuthModal } from './authModal';
 import { showNicknameModal } from './nicknameModal';
 import { makeRoadTexture, makeSpriteTextures, PIXEL_SIZE, ROAD_TILE_HEIGHT } from './pixelArt';
 import { loadRoadworksAssets } from './roadworks';
+import { raceSfx } from './soundEffects';
 
 // --- Параметры главного экрана ---
 const BG_ROAD_WIDTH = 480;
@@ -27,9 +29,12 @@ const WIDE_CONTENT_WIDTH = 864;
 
 const MARGIN_X = 48;
 const LEVEL_CARD_GAP = 18;
+const LEVEL_ROW_GAP = 14;
 const LEVEL_CARD_WIDTH = 276;
-const LEVEL_CARD_HEIGHT = 232;
-const LEVEL_CARDS_Y = 276;
+const LEVEL_CARD_WIDE_WIDTH = 423;
+const LEVEL_CARD_HEIGHT = 122;
+const LEVEL_ROW1_Y = 207;
+const LEVEL_ROW2_Y = LEVEL_ROW1_Y + LEVEL_CARD_HEIGHT + LEVEL_ROW_GAP;
 
 const BOTTOM_STRIP_Y = 499;
 const BOTTOM_PANEL_WIDTH = 423;
@@ -77,21 +82,35 @@ const LEVEL_MENU_META: LevelMenuMeta[] = [
     accent: 0x63c74d,
     accentHex: '#63c74d',
     shortTitle: 'Загородное шоссе',
-    summary: '• Конусы и попутный трафик\n• Деревенские домики у дороги\n• Без встречной полосы',
+    summary: 'Конусы, попутный трафик, без встречки',
   },
   {
     difficulty: 'СРЕДНИЙ',
     accent: 0xe4a672,
     accentHex: '#e4a672',
     shortTitle: 'Пустынная трасса',
-    summary: '• Встречка в 2 левых полосах\n• Фаза 2 (вечер) с середины пути\n• Выше скорость, плавный разгон',
+    summary: 'Встречка слева и вечерняя Фаза 2',
   },
   {
     difficulty: 'СЛОЖНЫЙ',
     accent: 0xfeae34,
     accentHex: '#feae34',
     shortTitle: 'Ремонт трассы',
-    summary: '• 3 участка дорожных работ\n• Знаки и стрелки для объезда\n• Встречка и тяжёлая техника',
+    summary: '3 участка ремонта, знаки и тяжёлая техника',
+  },
+  {
+    difficulty: 'ЗИМА',
+    accent: 0x64d2ff,
+    accentHex: '#64d2ff',
+    shortTitle: 'Зимняя трасса',
+    summary: 'Снежные декорации, встречка и лёгкий занос на льду и снегу',
+  },
+  {
+    difficulty: 'ПРАЗДНИК',
+    accent: 0xff5e6c,
+    accentHex: '#ff5e6c',
+    shortTitle: 'Новогодняя трасса',
+    summary: 'Новогодние декорации, спокойная езда без льда и 8-битная музыка',
   },
 ];
 
@@ -115,6 +134,7 @@ export class MenuScene extends Phaser.Scene {
   private unsubLeaderboard?: () => void;
   private unsubAuth?: () => void;
   private closeNicknameModal?: () => void;
+  private closeAuthModal?: () => void;
   private isNicknameOpen = false;
   private blockMenuInputUntil = 0;
 
@@ -243,6 +263,8 @@ export class MenuScene extends Phaser.Scene {
     this.createOverlay();
     this.createKeyboard();
     this.createSandboxPointerListeners();
+    this.input.on('pointerdown', () => raceSfx.unlock());
+    this.input.keyboard?.on('keydown', () => raceSfx.unlock());
 
     this.unsubLeaderboard = subscribeLeaderboardUpdates(() => {
       this.refreshLeaderboardUI();
@@ -259,6 +281,8 @@ export class MenuScene extends Phaser.Scene {
       this.unsubAuth = undefined;
       this.closeNicknameModal?.();
       this.closeNicknameModal = undefined;
+      this.closeAuthModal?.();
+      this.closeAuthModal = undefined;
       this.isNicknameOpen = false;
       this.input.enabled = true;
       if (this.input.keyboard) {
@@ -302,6 +326,8 @@ export class MenuScene extends Phaser.Scene {
       initialValue,
       allowCancel,
       onSubmit: (nickname) => {
+        raceSfx.unlock();
+        raceSfx.playUiConfirm();
         this.playerNickname = saveNickname(nickname);
         this.registry.set('nickname', this.playerNickname);
         this.registry.set('nicknameEntered', true);
@@ -312,7 +338,10 @@ export class MenuScene extends Phaser.Scene {
         });
         this.finishNicknamePrompt();
       },
-      onCancel: () => this.finishNicknamePrompt(),
+      onCancel: () => {
+        raceSfx.playUiBack();
+        this.finishNicknamePrompt();
+      },
     });
   }
 
@@ -375,7 +404,11 @@ export class MenuScene extends Phaser.Scene {
         color: '#121524',
       })
       .setOrigin(0.5);
-    authBg.on('pointerdown', () => void this.handleAuthToggle());
+    authBg.on('pointerover', () => raceSfx.playUiHover());
+    authBg.on('pointerup', () => {
+      raceSfx.playUiClick();
+      this.handleAuthToggle();
+    });
     this.authBtn = { bg: authBg, label: authLabel };
     this.refreshAuthUI();
 
@@ -407,18 +440,19 @@ export class MenuScene extends Phaser.Scene {
       })
       .setOrigin(0.5, 0);
 
-    // 3. Три полноширинные карточки уровней вертикально
-    const bottomNavH = 54;
-    const bottomNavY = height - 20 - bottomNavH / 2;
-    const garageH = 108;
-    const garageY = bottomNavY - bottomNavH / 2 - 14 - garageH / 2;
+    // 3. Все 5 карточек уровней вертикально на всю ширину
+    const bottomNavH = 50;
+    const bottomNavY = height - 16 - bottomNavH / 2;
+    const garageH = 92;
+    const garageY = bottomNavY - bottomNavH / 2 - 10 - garageH / 2;
 
-    const levelsTop = 166;
-    const levelsBottom = garageY - garageH / 2 - 14;
+    const levelsTop = 158;
+    const levelsBottom = garageY - garageH / 2 - 10;
     const availH = Math.max(360, levelsBottom - levelsTop);
-    const cardGap = 12;
-    const cardH = Math.min(136, Math.floor((availH - cardGap * 2) / 3));
-    const totalLevelsH = cardH * 3 + cardGap * 2;
+    const levelCount = LEVELS.length;
+    const cardGap = 8;
+    const cardH = Math.min(96, Math.floor((availH - cardGap * (levelCount - 1)) / levelCount));
+    const totalLevelsH = cardH * levelCount + cardGap * (levelCount - 1);
     const firstCardY = levelsTop + Math.round((availH - totalLevelsH) / 2) + cardH / 2;
 
     LEVELS.forEach((_, index) => {
@@ -468,6 +502,7 @@ export class MenuScene extends Phaser.Scene {
     const halfW = w / 2;
     const halfH = h / 2;
     const leader = getLevelLeaderboard(levelIndex)[0];
+    const compact = h < 96;
 
     const frame = this.add
       .rectangle(0, 0, w, h, COLOR_PANEL)
@@ -475,61 +510,68 @@ export class MenuScene extends Phaser.Scene {
       .setInteractive({ useHandCursor: true });
     const leftAccent = this.add.rectangle(-halfW + 3, 0, 6, h - 4, meta.accent);
 
-    const textLeft = -halfW + 18;
+    const textLeft = -halfW + 16;
     const kicker = this.add
-      .text(textLeft, -halfH + 12, `УРОВЕНЬ ${levelIndex + 1} · ${meta.difficulty}`, {
+      .text(textLeft, -halfH + 8, `УРОВЕНЬ ${levelIndex + 1} · ${meta.difficulty}`, {
         ...UI_FONT,
-        fontSize: '12px',
+        fontSize: '11px',
         color: meta.accentHex,
       })
       .setOrigin(0, 0);
 
     const title = this.add
-      .text(textLeft, -halfH + 32, meta.shortTitle, {
+      .text(textLeft, -halfH + 24, meta.shortTitle, {
         ...DISPLAY_FONT,
-        fontSize: '16px',
+        fontSize: compact ? '14px' : '15px',
         color: '#ffffff',
       })
       .setOrigin(0, 0);
 
-    const shortDesc = meta.summary.split('\n').slice(0, 2).join('  ');
-    const summary = this.add
-      .text(textLeft, -halfH + 58, shortDesc, {
-        ...UI_FONT_REGULAR,
-        fontSize: '12px',
-        color: '#c0cbdc',
-        wordWrap: { width: w - 166 },
-      })
-      .setOrigin(0, 0);
+    const items: Phaser.GameObjects.GameObject[] = [frame, leftAccent, kicker, title];
+
+    if (!compact) {
+      const summary = this.add
+        .text(textLeft, -halfH + 46, meta.summary, {
+          ...UI_FONT_REGULAR,
+          fontSize: '11px',
+          color: '#c0cbdc',
+          wordWrap: { width: w - 156 },
+        })
+        .setOrigin(0, 0);
+      items.push(summary);
+    }
 
     const recordLine = this.add
       .text(
         textLeft,
-        halfH - 24,
+        halfH - (compact ? 16 : 18),
         leader ? `1 место: ${leader.nickname} · ${formatTime(leader.timeMs)}` : 'Топ-3: рекордов пока нет',
         {
           ...UI_FONT,
-          fontSize: '12px',
+          fontSize: '11px',
           color: leader ? '#fee761' : '#8b9bb4',
         },
       )
       .setOrigin(0, 0.5);
     this.levelRecordTexts[levelIndex] = recordLine;
 
-    const playW = 122;
-    const playX = halfW - 14 - playW / 2;
-    const btnBg = this.add.rectangle(playX, 0, playW, 48, COLOR_ACCENT).setStrokeStyle(1, COLOR_ACCENT);
+    const playW = 114;
+    const playH = Math.min(44, h - 18);
+    const playX = halfW - 12 - playW / 2;
+    const btnBg = this.add.rectangle(playX, 0, playW, playH, COLOR_ACCENT).setStrokeStyle(1, COLOR_ACCENT);
     const btnLabel = this.add
       .text(playX, 0, 'ИГРАТЬ ▶', {
         ...DISPLAY_FONT,
-        fontSize: '12px',
+        fontSize: '11px',
         color: '#121524',
       })
       .setOrigin(0.5);
 
+    frame.on('pointerover', () => raceSfx.playUiHover());
     frame.on('pointerdown', () => this.startLevel(levelIndex));
 
-    this.add.container(x, y, [frame, leftAccent, kicker, title, summary, recordLine, btnBg, btnLabel]);
+    items.push(recordLine, btnBg, btnLabel);
+    this.add.container(x, y, items);
   }
 
   private createPortraitGarageBar(x: number, y: number, w: number, h: number): void {
@@ -570,7 +612,7 @@ export class MenuScene extends Phaser.Scene {
       })
       .setOrigin(0, 0);
 
-    const btn = this.makeButton(halfW - 72, 0, 118, 46, 'ГАРАЖ', true, () => this.openGarage(), '13px');
+    const btn = this.makeButton(halfW - 72, 0, 118, 46, 'ГАРАЖ', true, () => this.openGarage(), '13px', false, 'none');
 
     this.add.container(x, y, [frame, previewBox, previewHalo, preview, kicker, carName, carDesc, btn.bg, btn.label]);
   }
@@ -621,11 +663,15 @@ export class MenuScene extends Phaser.Scene {
       .setOrigin(0.5);
     authBg.on('pointerover', () => {
       authBg.setFillStyle(isVerifiedSignedIn() ? COLOR_BTN_DARK_HOVER : COLOR_ACCENT_HOVER);
+      raceSfx.playUiHover();
     });
     authBg.on('pointerout', () => {
       authBg.setFillStyle(isVerifiedSignedIn() ? COLOR_BTN_DARK : COLOR_ACCENT);
     });
-    authBg.on('pointerdown', () => void this.handleAuthToggle());
+    authBg.on('pointerup', () => {
+      raceSfx.playUiClick();
+      this.handleAuthToggle();
+    });
     this.authBtn = { bg: authBg, label: authLabel };
     this.refreshAuthUI();
 
@@ -649,14 +695,63 @@ export class MenuScene extends Phaser.Scene {
       .setOrigin(0, 0.5);
   }
 
-  private async handleAuthToggle(): Promise<void> {
+  private handleAuthToggle(): void {
+    if (this.isMenuInputBlocked()) return;
     if (isVerifiedSignedIn()) {
-      await signOutGoogle();
-    } else {
-      await signInWithGoogle();
+      void signOutGoogle().then(() => {
+        if (!this.scene.isActive()) return;
+        this.refreshAuthUI();
+        this.refreshLeaderboardUI();
+      });
+      return;
     }
-    this.refreshAuthUI();
-    this.refreshLeaderboardUI();
+    this.startGoogleSignIn();
+  }
+
+  private startGoogleSignIn(): void {
+    if (this.isMenuInputBlocked()) return;
+    // Запускаем signInWithPopup синхронно внутри обработчика pointerup (жест пользователя)
+    const signInPromise = signInWithGoogle();
+    if (this.authBtn && !isVerifiedSignedIn()) {
+      this.authBtn.label.setText('ОТКРЫТИЕ...');
+    }
+    void signInPromise.then((result) => {
+      if (!this.scene.isActive()) return;
+      if (result.user) {
+        raceSfx.playUiConfirm();
+        this.refreshAuthUI();
+        this.refreshLeaderboardUI();
+        return;
+      }
+      this.refreshAuthUI();
+      if (!result.cancelled) {
+        this.openGoogleAuthModal(result.errorMessage);
+      }
+    });
+  }
+
+  private openGoogleAuthModal(initialError?: string): void {
+    this.closeAuthModal?.();
+    this.isNicknameOpen = true;
+    this.input.enabled = false;
+    if (this.input.keyboard) {
+      this.input.keyboard.enabled = false;
+      this.input.keyboard.disableGlobalCapture();
+    }
+    this.closeAuthModal = showGoogleAuthModal({
+      initialError,
+      onSuccess: () => {
+        this.closeAuthModal = undefined;
+        this.finishNicknamePrompt();
+        if (!this.scene.isActive()) return;
+        this.refreshAuthUI();
+        this.refreshLeaderboardUI();
+      },
+      onClose: () => {
+        this.closeAuthModal = undefined;
+        this.finishNicknamePrompt();
+      },
+    });
   }
 
   private refreshAuthUI(): void {
@@ -692,79 +787,96 @@ export class MenuScene extends Phaser.Scene {
     }
   }
 
-  // --- Карточки уровней 1, 2, 3 ---
+  // --- Карточки уровней 1–5 (верхний ряд: 1–3; нижний ряд: 4–5) ---
 
   private createLevelCards(): void {
-    const firstCenterX = this.wideLeft + LEVEL_CARD_WIDTH / 2;
+    const firstRow1X = this.wideLeft + LEVEL_CARD_WIDTH / 2;
+    const firstRow2X = this.wideLeft + LEVEL_CARD_WIDE_WIDTH / 2;
 
     LEVELS.forEach((_, index) => {
       const meta = LEVEL_MENU_META[index] ?? LEVEL_MENU_META[0]!;
-      const cardX = firstCenterX + index * (LEVEL_CARD_WIDTH + LEVEL_CARD_GAP);
-      this.createLevelCard(cardX, LEVEL_CARDS_Y, index, meta);
+      if (index < 3) {
+        const cardX = firstRow1X + index * (LEVEL_CARD_WIDTH + LEVEL_CARD_GAP);
+        this.createLevelCard(cardX, LEVEL_ROW1_Y, LEVEL_CARD_WIDTH, LEVEL_CARD_HEIGHT, index, meta);
+      } else {
+        const col = index - 3;
+        const cardX = firstRow2X + col * (LEVEL_CARD_WIDE_WIDTH + LEVEL_CARD_GAP);
+        this.createLevelCard(cardX, LEVEL_ROW2_Y, LEVEL_CARD_WIDE_WIDTH, LEVEL_CARD_HEIGHT, index, meta);
+      }
     });
   }
 
-  private createLevelCard(x: number, y: number, levelIndex: number, meta: LevelMenuMeta): void {
-    const halfW = LEVEL_CARD_WIDTH / 2;
-    const halfH = LEVEL_CARD_HEIGHT / 2;
+  private createLevelCard(
+    x: number,
+    y: number,
+    cardW: number,
+    cardH: number,
+    levelIndex: number,
+    meta: LevelMenuMeta,
+  ): void {
+    const halfW = cardW / 2;
+    const halfH = cardH / 2;
     const leader = getLevelLeaderboard(levelIndex)[0];
 
     const frame = this.add
-      .rectangle(0, 0, LEVEL_CARD_WIDTH, LEVEL_CARD_HEIGHT, COLOR_PANEL)
+      .rectangle(0, 0, cardW, cardH, COLOR_PANEL)
       .setStrokeStyle(2, COLOR_BORDER)
       .setInteractive({ useHandCursor: true });
 
-    const topAccent = this.add.rectangle(0, -halfH + 4, LEVEL_CARD_WIDTH - 4, 6, meta.accent);
+    const topAccent = this.add.rectangle(0, -halfH + 3, cardW - 4, 5, meta.accent);
 
     const kicker = this.add
-      .text(-halfW + 18, -halfH + 18, `УРОВЕНЬ ${levelIndex + 1} · ${meta.difficulty}`, {
+      .text(-halfW + 14, -halfH + 13, `УРОВЕНЬ ${levelIndex + 1} · ${meta.difficulty}`, {
         ...UI_FONT,
-        fontSize: '12px',
+        fontSize: '11px',
         color: meta.accentHex,
       })
       .setOrigin(0, 0);
 
     const title = this.add
-      .text(-halfW + 18, -halfH + 40, meta.shortTitle, {
+      .text(-halfW + 14, -halfH + 30, meta.shortTitle, {
         ...DISPLAY_FONT,
-        fontSize: '15px',
+        fontSize: '14px',
         color: '#ffffff',
-        wordWrap: { width: LEVEL_CARD_WIDTH - 36 },
-        lineSpacing: 3,
+        wordWrap: { width: cardW - 28 },
       })
       .setOrigin(0, 0);
 
     const summary = this.add
-      .text(-halfW + 18, -halfH + 86, meta.summary, {
+      .text(-halfW + 14, -halfH + 54, meta.summary, {
         ...UI_FONT_REGULAR,
-        fontSize: '13px',
+        fontSize: '12px',
         color: '#c0cbdc',
-        lineSpacing: 5,
-        wordWrap: { width: LEVEL_CARD_WIDTH - 36 },
+        lineSpacing: 3,
+        wordWrap: { width: cardW - 28 },
       })
       .setOrigin(0, 0);
 
+    const btnW = cardW > 320 ? 116 : 94;
+    const btnH = 28;
+    const btnX = halfW - 14 - btnW / 2;
+    const bottomY = halfH - 21;
+
     const recordLine = this.add
       .text(
-        -halfW + 18,
-        halfH - 68,
-        leader ? `1 место: ${leader.nickname} · ${formatTime(leader.timeMs)}` : 'Топ-3: рекордов пока нет',
+        -halfW + 14,
+        bottomY,
+        leader ? `1 место: ${leader.nickname} · ${formatTime(leader.timeMs)}` : 'Топ-3: рекордов нет',
         {
           ...UI_FONT,
-          fontSize: '12px',
+          fontSize: '11px',
           color: leader ? '#fee761' : '#8b9bb4',
+          wordWrap: { width: cardW - btnW - 34 },
         },
       )
-      .setOrigin(0, 0);
+      .setOrigin(0, 0.5);
     this.levelRecordTexts[levelIndex] = recordLine;
 
-    const btnBg = this.add
-      .rectangle(0, halfH - 30, LEVEL_CARD_WIDTH - 36, 36, COLOR_BTN_DARK)
-      .setStrokeStyle(1, COLOR_BORDER);
+    const btnBg = this.add.rectangle(btnX, bottomY, btnW, btnH, COLOR_BTN_DARK).setStrokeStyle(1, COLOR_BORDER);
     const btnLabel = this.add
-      .text(0, halfH - 30, `СТАРТ  [${levelIndex + 1}]`, {
+      .text(btnX, bottomY, `СТАРТ [${levelIndex + 1}]`, {
         ...DISPLAY_FONT,
-        fontSize: '13px',
+        fontSize: '10px',
         color: '#ffffff',
       })
       .setOrigin(0.5);
@@ -777,7 +889,10 @@ export class MenuScene extends Phaser.Scene {
       btnLabel.setColor(hovered ? '#121524' : '#ffffff');
     };
 
-    frame.on('pointerover', () => setHovered(true));
+    frame.on('pointerover', () => {
+      setHovered(true);
+      raceSfx.playUiHover();
+    });
     frame.on('pointerout', () => setHovered(false));
     frame.on('pointerdown', () => this.startLevel(levelIndex));
 
@@ -833,7 +948,7 @@ export class MenuScene extends Phaser.Scene {
       })
       .setOrigin(0, 0);
 
-    const btn = this.makeButton(textX + 122, 44, 244, 38, 'ГАРАЖ  [G]', true, () => this.openGarage());
+    const btn = this.makeButton(textX + 122, 44, 244, 38, 'ГАРАЖ  [G]', true, () => this.openGarage(), '13px', false, 'none');
 
     this.add.container(x, y, [
       frame,
@@ -936,8 +1051,8 @@ export class MenuScene extends Phaser.Scene {
 
   private createFooterHint(): void {
     const text = this.isMobileUi
-      ? 'Нажми на уровень для старта · В гонке: слева ГАЗ/ТОРМОЗ/НИТРО, справа джойстик РУЛЬ'
-      : '1 / 2 / 3 — старт   ·   G — гараж   ·   L — рекорды   ·   P — правила   ·   H — Help';
+      ? 'Нажми на уровень для старта · В гонке: слева ⚡ НИТРО, справа 2D-джойстик управления'
+      : '1–5 — старт   ·   G — гараж   ·   L — рекорды   ·   P — правила   ·   H — Help';
     this.add
       .text(this.scale.width / 2, this.scale.height - 22, text, {
         ...UI_FONT,
@@ -1003,6 +1118,8 @@ export class MenuScene extends Phaser.Scene {
         false,
         () => this.closeOverlay(),
         '15px',
+        false,
+        'none',
       );
     } else {
       leaderboardTab = this.makeButton(modalLeft + 112, topY, 176, 38, 'РЕКОРДЫ', false, () =>
@@ -1012,7 +1129,18 @@ export class MenuScene extends Phaser.Scene {
       tutorialTab = this.makeButton(modalLeft + 508, topY, 184, 38, 'HELP · ОБУЧЕНИЕ', false, () =>
         this.openOverlay('tutorial'),
       );
-      closeBtn = this.makeButton(modalLeft + 760, topY, 160, 38, 'ЗАКРЫТЬ [Esc]', false, () => this.closeOverlay());
+      closeBtn = this.makeButton(
+        modalLeft + 760,
+        topY,
+        160,
+        38,
+        'ЗАКРЫТЬ [Esc]',
+        false,
+        () => this.closeOverlay(),
+        '13px',
+        false,
+        'none',
+      );
     }
 
     this.leaderboardTabBtn = leaderboardTab;
@@ -1051,12 +1179,17 @@ export class MenuScene extends Phaser.Scene {
 
     const items: Phaser.GameObjects.GameObject[] = [];
     const baseLeft = this.wideLeft + 24;
-    const colW = 262;
+    const totalW = WIDE_CONTENT_WIDTH - 48; // 816 px
     const colGap = 15;
-    const startX = baseLeft + colW / 2;
+    const row1ColW = Math.floor((totalW - colGap * 2) / 3); // 262 px
+    const row2ColW = Math.floor((totalW - colGap) / 2); // 400 px
+    const rowH = 162;
+    const rowGap = 14;
+    const row1Top = this.modalTop + 114;
+    const row2Top = row1Top + rowH + rowGap;
 
     items.push(
-      this.add.text(baseLeft, this.modalTop + 84, 'ОБЩАЯ ОНЛАЙН-ТАБЛИЦА · ТОП-3 ПО КАЖДОМУ УРОВНЮ', {
+      this.add.text(baseLeft, this.modalTop + 82, 'ОБЩАЯ ОНЛАЙН-ТАБЛИЦА · ТОП-3 ПО КАЖДОМУ УРОВНЮ', {
         ...DISPLAY_FONT,
         fontSize: '14px',
         color: '#fee761',
@@ -1065,46 +1198,40 @@ export class MenuScene extends Phaser.Scene {
 
     LEVELS.forEach((_, levelIndex) => {
       const meta = LEVEL_MENU_META[levelIndex] ?? LEVEL_MENU_META[0]!;
-      const colX = startX + levelIndex * (colW + colGap);
-      const colTop = this.modalTop + 122;
-      const colH = 326;
+      const isRow1 = levelIndex < 3;
+      const colW = isRow1 ? row1ColW : row2ColW;
+      const colIdx = isRow1 ? levelIndex : levelIndex - 3;
+      const colX = baseLeft + colW / 2 + colIdx * (colW + colGap);
+      const colTop = isRow1 ? row1Top : row2Top;
       const entries = getLevelLeaderboard(levelIndex);
 
       const colBg = this.add
-        .rectangle(colX, colTop + colH / 2, colW, colH, 0x151a2b)
+        .rectangle(colX, colTop + rowH / 2, colW, rowH, 0x151a2b)
         .setStrokeStyle(1, 0x333f5e);
-      const colAccent = this.add.rectangle(colX, colTop + 3, colW - 2, 5, meta.accent);
-      const levelKicker = this.add
-        .text(colX - colW / 2 + 14, colTop + 16, `УРОВЕНЬ ${levelIndex + 1}`, {
-          ...UI_FONT,
-          fontSize: '12px',
+      const colAccent = this.add.rectangle(colX, colTop + 2, colW - 2, 4, meta.accent);
+      const levelHeader = this.add
+        .text(colX - colW / 2 + 12, colTop + 12, `УР.${levelIndex + 1} · ${meta.shortTitle}`, {
+          ...DISPLAY_FONT,
+          fontSize: '11px',
           color: meta.accentHex,
         })
         .setOrigin(0, 0);
-      const levelTitle = this.add
-        .text(colX - colW / 2 + 14, colTop + 34, meta.shortTitle, {
-          ...DISPLAY_FONT,
-          fontSize: '13px',
-          color: '#ffffff',
-          wordWrap: { width: colW - 28 },
-        })
-        .setOrigin(0, 0);
 
-      items.push(colBg, colAccent, levelKicker, levelTitle);
+      items.push(colBg, colAccent, levelHeader);
 
       // Строго 3 места на каждый уровень
       for (let place = 0; place < TOP_RECORDS_LIMIT; place++) {
         const entry = entries[place];
-        const rowY = colTop + 92 + place * 76;
+        const rowY = colTop + 44 + place * 38;
         const medalColor = MEDAL_COLORS[place] ?? '#c0cbdc';
 
         if (place > 0) {
-          items.push(this.add.rectangle(colX, rowY - 12, colW - 28, 1, 0x26304b));
+          items.push(this.add.rectangle(colX, rowY - 8, colW - 24, 1, 0x26304b));
         }
 
         const placeLabel = this.add
-          .text(colX - colW / 2 + 14, rowY, `${place + 1} место`, {
-            ...UI_FONT,
+          .text(colX - colW / 2 + 12, rowY, `${place + 1}.`, {
+            ...DISPLAY_FONT,
             fontSize: '12px',
             color: medalColor,
           })
@@ -1112,25 +1239,25 @@ export class MenuScene extends Phaser.Scene {
 
         if (entry) {
           const nick = this.add
-            .text(colX - colW / 2 + 14, rowY + 20, entry.nickname, {
+            .text(colX - colW / 2 + 38, rowY, entry.nickname, {
               ...DISPLAY_FONT,
-              fontSize: '14px',
+              fontSize: '12px',
               color: '#ffffff',
             })
             .setOrigin(0, 0);
 
           const time = this.add
-            .text(colX + colW / 2 - 14, rowY + 20, formatTime(entry.timeMs), {
+            .text(colX + colW / 2 - 12, rowY, formatTime(entry.timeMs), {
               ...UI_FONT,
-              fontSize: '16px',
+              fontSize: '14px',
               color: medalColor,
             })
             .setOrigin(1, 0);
 
           const car = this.add
-            .text(colX - colW / 2 + 14, rowY + 42, entry.carName || 'Машина', {
+            .text(colX - colW / 2 + 38, rowY + 17, entry.carName || 'Машина', {
               ...UI_FONT_REGULAR,
-              fontSize: '12px',
+              fontSize: '11px',
               color: '#8b9bb4',
             })
             .setOrigin(0, 0);
@@ -1138,9 +1265,9 @@ export class MenuScene extends Phaser.Scene {
           items.push(placeLabel, nick, time, car);
         } else {
           const empty = this.add
-            .text(colX - colW / 2 + 14, rowY + 22, '— свободно —', {
+            .text(colX - colW / 2 + 38, rowY + 1, '— свободно —', {
               ...UI_FONT_REGULAR,
-              fontSize: '14px',
+              fontSize: '12px',
               color: '#5a6988',
             })
             .setOrigin(0, 0);
@@ -1149,7 +1276,7 @@ export class MenuScene extends Phaser.Scene {
       }
     });
 
-    const footerY = this.modalTop + this.modalHeight - 50;
+    const footerY = this.modalTop + this.modalHeight - 44;
     if (isVerifiedSignedIn()) {
       items.push(
         this.add
@@ -1182,9 +1309,11 @@ export class MenuScene extends Phaser.Scene {
         36,
         'ВОЙТИ (GOOGLE)',
         true,
-        () => void signInWithGoogle(),
+        () => this.startGoogleSignIn(),
         '12px',
         true,
+        'click',
+        'pointerup',
       );
       items.push(loginBtn.bg, loginBtn.label);
     }
@@ -1192,7 +1321,7 @@ export class MenuScene extends Phaser.Scene {
     return this.add.container(0, 0, items);
   }
 
-  /** Портретная версия таблицы рекордов: 3 уровня один под другим на всю ширину экрана. */
+  /** Портретная версия таблицы рекордов: все 5 уровней компактно друг под другом. */
   private createPortraitLeaderboardContent(): Phaser.GameObjects.Container {
     const items: Phaser.GameObjects.GameObject[] = [];
     const cx = this.scale.width / 2;
@@ -1202,17 +1331,20 @@ export class MenuScene extends Phaser.Scene {
 
     items.push(
       this.add
-        .text(cx, this.modalTop + 82, 'ОНЛАЙН ТОП-3 ПО УРОВНЯМ', {
+        .text(cx, this.modalTop + 78, 'ОНЛАЙН ТОП-3 ПО УРОВНЯМ', {
           ...DISPLAY_FONT,
-          fontSize: '14px',
+          fontSize: '13px',
           color: '#fee761',
         })
         .setOrigin(0.5, 0),
     );
 
-    const cardH = 172;
-    const cardGap = 12;
-    const startY = this.modalTop + 110;
+    const startY = this.modalTop + 104;
+    const availH = Math.max(420, this.modalHeight - 190);
+    const count = LEVELS.length;
+    const cardGap = 8;
+    const cardH = Math.min(110, Math.floor((availH - cardGap * (count - 1)) / count));
+    const rowStep = Math.max(22, Math.floor((cardH - 34) / TOP_RECORDS_LIMIT));
 
     LEVELS.forEach((_, levelIndex) => {
       const meta = LEVEL_MENU_META[levelIndex] ?? LEVEL_MENU_META[0]!;
@@ -1221,11 +1353,11 @@ export class MenuScene extends Phaser.Scene {
 
       items.push(
         this.add.rectangle(cx, top + cardH / 2, cardW, cardH, 0x151a2b).setStrokeStyle(1, 0x333f5e),
-        this.add.rectangle(cx, top + 2, cardW - 2, 4, meta.accent),
+        this.add.rectangle(cx, top + 2, cardW - 2, 3, meta.accent),
         this.add
-          .text(cardLeft + 14, top + 12, `УРОВЕНЬ ${levelIndex + 1} · ${meta.shortTitle}`, {
+          .text(cardLeft + 12, top + 8, `УРОВЕНЬ ${levelIndex + 1} · ${meta.shortTitle}`, {
             ...DISPLAY_FONT,
-            fontSize: '12px',
+            fontSize: '11px',
             color: meta.accentHex,
           })
           .setOrigin(0, 0),
@@ -1233,18 +1365,18 @@ export class MenuScene extends Phaser.Scene {
 
       for (let place = 0; place < TOP_RECORDS_LIMIT; place++) {
         const entry = entries[place];
-        const rowY = top + 48 + place * 40;
+        const rowY = top + 30 + place * rowStep;
         const medalColor = MEDAL_COLORS[place] ?? '#c0cbdc';
 
         if (place > 0) {
-          items.push(this.add.rectangle(cx, rowY - 12, cardW - 28, 1, 0x26304b));
+          items.push(this.add.rectangle(cx, rowY - 4, cardW - 24, 1, 0x26304b));
         }
 
         items.push(
           this.add
-            .text(cardLeft + 14, rowY, `${place + 1}.`, {
+            .text(cardLeft + 12, rowY, `${place + 1}.`, {
               ...DISPLAY_FONT,
-              fontSize: '13px',
+              fontSize: '11px',
               color: medalColor,
             })
             .setOrigin(0, 0),
@@ -1253,23 +1385,23 @@ export class MenuScene extends Phaser.Scene {
         if (entry) {
           items.push(
             this.add
-              .text(cardLeft + 44, rowY, entry.nickname, {
+              .text(cardLeft + 38, rowY, entry.nickname, {
                 ...DISPLAY_FONT,
-                fontSize: '13px',
+                fontSize: '11px',
                 color: '#ffffff',
               })
               .setOrigin(0, 0),
             this.add
-              .text(cardLeft + 186, rowY + 2, entry.carName || 'Машина', {
+              .text(cardLeft + 174, rowY + 1, entry.carName || 'Машина', {
                 ...UI_FONT_REGULAR,
-                fontSize: '12px',
+                fontSize: '11px',
                 color: '#8b9bb4',
               })
               .setOrigin(0, 0),
             this.add
-              .text(cardRight - 14, rowY, formatTime(entry.timeMs), {
+              .text(cardRight - 12, rowY, formatTime(entry.timeMs), {
                 ...UI_FONT,
-                fontSize: '15px',
+                fontSize: '13px',
                 color: medalColor,
               })
               .setOrigin(1, 0),
@@ -1277,9 +1409,9 @@ export class MenuScene extends Phaser.Scene {
         } else {
           items.push(
             this.add
-              .text(cardLeft + 44, rowY, '— свободно —', {
+              .text(cardLeft + 38, rowY, '— свободно —', {
                 ...UI_FONT_REGULAR,
-                fontSize: '14px',
+                fontSize: '12px',
                 color: '#5a6988',
               })
               .setOrigin(0, 0),
@@ -1309,8 +1441,11 @@ export class MenuScene extends Phaser.Scene {
         44,
         'ВОЙТИ (GOOGLE) ДЛЯ ЗАПИСИ РЕКОРДА',
         true,
-        () => void signInWithGoogle(),
+        () => this.startGoogleSignIn(),
         '11px',
+        false,
+        'click',
+        'pointerup',
       );
       items.push(loginBtn.bg, loginBtn.label);
     }
@@ -1341,16 +1476,16 @@ export class MenuScene extends Phaser.Scene {
         title: '03. Управление (телефон и ПК) и Нитро',
         accent: '#94e2ff',
         body:
-          `Телефон: левая рука — педали ГАЗ / ТОРМОЗ и ⚡ НИТРО; правая рука — джойстик ◄ РУЛЬ ►. ` +
+          `Телефон: левая рука — ⚡ НИТРО; правая рука — 2D-джойстик управления с плавающим центром. ` +
           `ПК: стрелки/WASD, Space — нитро до ${GAME_CONFIG.nitroMaxSpeedKmh} км/ч, Esc — пауза.`,
       },
       {
-        title: '04. Три трассы',
+        title: '04. Пять трасс',
         accent: '#feae34',
         body:
-          'Уровень 1 — попутный трафик и конусы.\n' +
-          'Уровень 2 — встречка слева и Фаза 2 (вечер: выше скорость, +40% препятствий).\n' +
-          'Уровень 3 — 3 участка ремонта: тяжёлая техника не отлетает от удара.',
+          'Ур. 1–3 — шоссе, пустыня (вечер) и ремонт.\n' +
+          'Ур. 4 — зимняя трасса: на льду и снегу машину слегка заносит на 1 с.\n' +
+          'Ур. 5 — новогодняя: праздник, спокойный трафик и 8-битная музыка.',
       },
     ];
 
@@ -1541,8 +1676,17 @@ export class MenuScene extends Phaser.Scene {
       .text(this.sandboxCenterX + 116, checkY, '○ Нитро (Space)', { ...UI_FONT, fontSize: '14px', color: '#8b9bb4' })
       .setOrigin(0.5);
 
-    const playLevel1 = this.makeButton(this.sandboxCenterX, this.modalTop + 464, 290, 44, 'НАЧАТЬ УРОВЕНЬ 1', true, () =>
-      this.startLevel(0),
+    const playLevel1 = this.makeButton(
+      this.sandboxCenterX,
+      this.modalTop + 464,
+      290,
+      44,
+      'НАЧАТЬ УРОВЕНЬ 1',
+      true,
+      () => this.startLevel(0),
+      '13px',
+      false,
+      'none',
     );
 
     items.push(this.checkSteerText, this.checkGasText, this.checkNitroText, playLevel1.bg, playLevel1.label);
@@ -1724,6 +1868,8 @@ export class MenuScene extends Phaser.Scene {
       true,
       () => this.startLevel(0),
       '14px',
+      false,
+      'none',
     );
 
     items.push(
@@ -2062,6 +2208,7 @@ export class MenuScene extends Phaser.Scene {
   }
 
   private closeOverlay(): void {
+    raceSfx.playUiBack();
     this.activeTab = null;
     this.releaseSandboxJoystick();
     this.overlay?.setVisible(false);
@@ -2091,6 +2238,8 @@ export class MenuScene extends Phaser.Scene {
     onClick: () => void,
     fontSize = '13px',
     useUiFont = false,
+    clickSound: 'click' | 'none' = 'click',
+    triggerEvent: 'pointerdown' | 'pointerup' = 'pointerdown',
   ): InteractiveButton {
     const fill = primary ? COLOR_ACCENT : COLOR_BTN_DARK;
     const hoverFill = primary ? COLOR_ACCENT_HOVER : COLOR_BTN_DARK_HOVER;
@@ -2112,12 +2261,16 @@ export class MenuScene extends Phaser.Scene {
     bg.on('pointerover', () => {
       if (this.isActiveTabButton(bg)) return;
       bg.setFillStyle(hoverFill);
+      raceSfx.playUiHover();
     });
     bg.on('pointerout', () => {
       if (this.isActiveTabButton(bg)) return;
       bg.setFillStyle(fill);
     });
-    bg.on('pointerdown', onClick);
+    bg.on(triggerEvent, () => {
+      if (clickSound === 'click') raceSfx.playUiClick();
+      onClick();
+    });
 
     return { bg, label };
   }
@@ -2152,17 +2305,32 @@ export class MenuScene extends Phaser.Scene {
     keyboard.on('keydown-THREE', () => {
       if (!this.activeTab && !this.isNicknameOpen) this.startLevel(2);
     });
+    keyboard.on('keydown-FOUR', () => {
+      if (!this.activeTab && !this.isNicknameOpen) this.startLevel(3);
+    });
+    keyboard.on('keydown-FIVE', () => {
+      if (!this.activeTab && !this.isNicknameOpen) this.startLevel(4);
+    });
     keyboard.on('keydown-G', () => {
       if (!this.activeTab && !this.isNicknameOpen) this.openGarage();
     });
     keyboard.on('keydown-L', () => {
-      if (!this.isNicknameOpen) this.openOverlay('leaderboard');
+      if (!this.isNicknameOpen) {
+        raceSfx.playUiClick();
+        this.openOverlay('leaderboard');
+      }
     });
     keyboard.on('keydown-P', () => {
-      if (!this.isNicknameOpen) this.openOverlay('rules');
+      if (!this.isNicknameOpen) {
+        raceSfx.playUiClick();
+        this.openOverlay('rules');
+      }
     });
     keyboard.on('keydown-H', () => {
-      if (!this.isNicknameOpen) this.openOverlay('tutorial');
+      if (!this.isNicknameOpen) {
+        raceSfx.playUiClick();
+        this.openOverlay('tutorial');
+      }
     });
     keyboard.on('keydown-ESC', () => {
       if (this.activeTab && !this.isNicknameOpen) this.closeOverlay();
@@ -2171,6 +2339,7 @@ export class MenuScene extends Phaser.Scene {
 
   private startLevel(levelIndex: number): void {
     if (this.isMenuInputBlocked()) return;
+    raceSfx.playUiConfirm();
     this.registry.set('carId', this.selectedCar.id);
     this.registry.set('nickname', this.playerNickname);
     this.scene.start('GameScene', { levelIndex, totalTime: 0 });
@@ -2178,6 +2347,7 @@ export class MenuScene extends Phaser.Scene {
 
   private openGarage(): void {
     if (this.isMenuInputBlocked()) return;
+    raceSfx.playUiClick();
     this.scene.start('ShopScene');
   }
 }

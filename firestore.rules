@@ -13,7 +13,7 @@ service cloud.firestore {
     }
 
     function isValidSlotId(slotId) {
-      return isValidId(slotId) && slotId.matches('^level_[0-2]_place_[1-3]$');
+      return isValidId(slotId) && slotId.matches('^level_[0-4]_place_[1-3]$');
     }
 
     function incoming() {
@@ -56,7 +56,7 @@ service cloud.firestore {
         ])
         && data.levelIndex is int
         && data.levelIndex >= 0
-        && data.levelIndex <= 2
+        && data.levelIndex <= 4
         && data.place is int
         && data.place >= 1
         && data.place <= 3
@@ -96,12 +96,12 @@ service cloud.firestore {
         && incoming().timeMs < existing().timeMs;
     }
 
-    // --- Global Online Top-3 Leaderboard Slots (9 fixed documents: level_0_place_1 .. level_2_place_3) ---
+    // --- Global Online Top-3 Leaderboard Slots (15 fixed documents: level_0_place_1 .. level_4_place_3) ---
     match /leaderboardSlots/{slotId} {
       // Public non-PII single-document read only for valid slot IDs (empty slots return null safely)
       allow get: if isValidSlotId(slotId) && (resource == null || existing().isPublic == true);
 
-      // Collection-wide list queries are disabled; client fetches exact 9 slot IDs
+      // Collection-wide list queries are disabled; client fetches exact 15 slot IDs
       allow list: if false;
 
       // Create an empty Top-3 slot (verified users only, strict schema & bounds)

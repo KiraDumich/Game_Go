@@ -6,6 +6,7 @@
  */
 
 export type CollisionSoundKind = 'cone' | 'car' | 'heavy';
+export type MusicTrackId = 'arcade' | 'winter' | 'holiday';
 
 const MUTE_STORAGE_KEY = 'pixel-racing-sfx-muted';
 const MASTER_VOLUME = 0.42;
@@ -27,6 +28,187 @@ const COLLISION_VOLUMES: Record<CollisionSoundKind, number> = {
 };
 
 const FATAL_STALL_DURATION_SEC = 0.58;
+const ICE_SKID_VOLUME = 0.22;
+const MUSIC_VOLUME = 0.18;
+
+const UI_HOVER_VOLUME = 0.15;
+const UI_CLICK_VOLUME = 0.24;
+const UI_HOVER_COOLDOWN_MS = 45;
+
+// Ноты (Гц) для 8-битных чиптюн-мелодий
+const NOTE_FREQ: Record<string, number> = {
+  C3: 130.81,
+  D3: 146.83,
+  E3: 164.81,
+  F3: 174.61,
+  G3: 196.0,
+  A3: 220.0,
+  B3: 246.94,
+  C4: 261.63,
+  D4: 293.66,
+  E4: 329.63,
+  F4: 349.23,
+  G4: 392.0,
+  A4: 440.0,
+  B4: 493.88,
+  C5: 523.25,
+  D5: 587.33,
+  E5: 659.25,
+  F5: 698.46,
+  'F#5': 739.99,
+  G5: 783.99,
+  A5: 880.0,
+  B5: 987.77,
+};
+
+type MusicPercussion = 'arcade' | 'bell';
+
+type MusicTrackDef = {
+  stepMs: number;
+  leadWave: OscillatorType;
+  leadCutoffHz: number;
+  leadGain: number;
+  bassGain: number;
+  percussion: MusicPercussion;
+  melody: Array<string | null>;
+  bass: Array<string | null>;
+};
+
+// Уровни 1–3: бодрая 16-тактовая пиксельная аркадная мелодия гонки (C major)
+const ARCADE_MELODY: Array<string | null> = [
+  // Куплет A (такты 1–8)
+  'C5', null, 'E5', null, 'G5', '-', 'E5', 'G5',
+  'B5', null, 'G5', null, 'D5', '-', 'G5', null,
+  'A5', null, 'G5', 'E5', 'C5', '-', 'E5', 'G5',
+  'F5', '-', 'E5', null, 'D5', '-', null, null,
+  'C5', null, 'E5', null, 'G5', '-', 'A5', 'G5',
+  'B5', null, 'G5', null, 'E5', '-', 'G5', null,
+  'A5', '-', 'G5', 'F5', 'E5', '-', 'D5', 'E5',
+  'C5', '-', '-', null, 'G4', null, 'B4', null,
+  // Припев B (такты 9–16)
+  'F5', null, 'A5', null, 'C5', '-', 'A5', null,
+  'G5', null, 'E5', null, 'C5', '-', 'E5', null,
+  'D5', null, 'F5', null, 'A5', '-', 'F5', 'D5',
+  'G5', '-', 'A5', null, 'B5', '-', 'G5', null,
+  'A5', null, 'G5', 'F5', 'E5', null, 'G5', null,
+  'E5', null, 'D5', 'C5', 'A4', '-', 'C5', 'E5',
+  'D5', null, 'F5', 'A5', 'G5', '-', 'F5', 'D5',
+  'C5', '-', '-', null, null, null, null, null,
+];
+
+const ARCADE_BASS: Array<string | null> = [
+  'C4', null, 'G3', null, 'C4', null, 'G3', null,
+  'G3', null, 'D4', null, 'G3', null, 'D4', null,
+  'A3', null, 'E4', null, 'A3', null, 'E4', null,
+  'F3', null, 'C4', null, 'G3', null, 'D4', null,
+  'C4', null, 'G3', null, 'C4', null, 'G3', null,
+  'E3', null, 'B3', null, 'E3', null, 'B3', null,
+  'F3', null, 'C4', null, 'G3', null, 'D4', null,
+  'C4', null, 'G3', null, 'C4', null, 'G3', null,
+  'F3', null, 'C4', null, 'F3', null, 'C4', null,
+  'C4', null, 'G3', null, 'C4', null, 'G3', null,
+  'D3', null, 'A3', null, 'D3', null, 'A3', null,
+  'G3', null, 'D4', null, 'G3', null, 'B3', null,
+  'F3', null, 'C4', null, 'C4', null, 'G3', null,
+  'A3', null, 'E4', null, 'A3', null, 'E4', null,
+  'D3', null, 'A3', null, 'G3', null, 'D4', null,
+  'C4', null, 'G3', null, 'C4', null, null, null,
+];
+
+// Уровень 4 — Зимняя трасса: морозная кристальная аркадная тема (G major)
+const WINTER_MELODY: Array<string | null> = [
+  'G5', null, 'D5', null, 'B4', '-', 'D5', 'G5',
+  'F#5', null, 'D5', null, 'A4', '-', 'D5', null,
+  'E5', null, 'G5', null, 'B5', '-', 'G5', 'E5',
+  'E5', '-', 'D5', null, 'C5', '-', null, null,
+  'B4', null, 'D5', null, 'G5', '-', 'F#5', 'D5',
+  'A4', null, 'D5', null, 'F#5', '-', 'D5', null,
+  'E5', '-', 'C5', 'E5', 'D5', '-', 'F#5', 'A5',
+  'G5', '-', '-', null, 'D5', null, 'B4', null,
+];
+
+const WINTER_BASS: Array<string | null> = [
+  'G3', null, null, null, 'D4', null, null, null,
+  'D3', null, null, null, 'A3', null, null, null,
+  'E3', null, null, null, 'B3', null, null, null,
+  'C3', null, null, null, 'G3', null, 'D3', null,
+  'G3', null, null, null, 'D4', null, null, null,
+  'D3', null, null, null, 'A3', null, null, null,
+  'C3', null, 'G3', null, 'D3', null, 'A3', null,
+  'G3', null, 'D3', null, 'G3', null, null, null,
+];
+
+// Уровень 5 — Новогодняя трасса: 8-битный припев «Jingle Bells» (C major)
+const JINGLE_BELLS_MELODY: Array<string | null> = [
+  'E5', null, 'E5', null, 'E5', '-', null, null,
+  'E5', null, 'E5', null, 'E5', '-', null, null,
+  'E5', null, 'G5', null, 'C5', '-', 'D5', null,
+  'E5', '-', '-', null, null, null, null, null,
+  'F5', null, 'F5', null, 'F5', '-', 'F5', null,
+  'F5', null, 'E5', null, 'E5', null, 'E5', 'E5',
+  'E5', null, 'D5', null, 'D5', null, 'E5', null,
+  'D5', '-', null, null, 'G5', '-', null, null,
+  'E5', null, 'E5', null, 'E5', '-', null, null,
+  'E5', null, 'E5', null, 'E5', '-', null, null,
+  'E5', null, 'G5', null, 'C5', '-', 'D5', null,
+  'E5', '-', '-', null, null, null, null, null,
+  'F5', null, 'F5', null, 'F5', '-', 'F5', null,
+  'F5', null, 'E5', null, 'E5', null, 'E5', 'E5',
+  'G5', null, 'G5', null, 'F5', null, 'D5', null,
+  'C5', '-', '-', null, null, null, null, null,
+];
+
+const JINGLE_BELLS_BASS: Array<string | null> = [
+  'C4', null, null, null, 'G3', null, null, null,
+  'C4', null, null, null, 'G3', null, null, null,
+  'C4', null, null, null, 'G3', null, null, null,
+  'C4', null, null, null, 'G3', null, 'C4', null,
+  'F4', null, null, null, 'C4', null, null, null,
+  'C4', null, null, null, 'G3', null, null, null,
+  'D4', null, null, null, 'G3', null, null, null,
+  'G3', null, 'A3', null, 'B3', null, 'G3', null,
+  'C4', null, null, null, 'G3', null, null, null,
+  'C4', null, null, null, 'G3', null, null, null,
+  'C4', null, null, null, 'G3', null, null, null,
+  'C4', null, null, null, 'G3', null, 'C4', null,
+  'F4', null, null, null, 'C4', null, null, null,
+  'C4', null, null, null, 'G3', null, null, null,
+  'G3', null, null, null, 'G3', null, 'B3', null,
+  'C4', null, 'G3', null, 'C4', null, null, null,
+];
+
+const MUSIC_TRACKS: Record<MusicTrackId, MusicTrackDef> = {
+  arcade: {
+    stepMs: 175,
+    leadWave: 'square',
+    leadCutoffHz: 2150,
+    leadGain: 0.52,
+    bassGain: 0.7,
+    percussion: 'arcade',
+    melody: ARCADE_MELODY,
+    bass: ARCADE_BASS,
+  },
+  winter: {
+    stepMs: 190,
+    leadWave: 'triangle',
+    leadCutoffHz: 2600,
+    leadGain: 0.78,
+    bassGain: 0.64,
+    percussion: 'bell',
+    melody: WINTER_MELODY,
+    bass: WINTER_BASS,
+  },
+  holiday: {
+    stepMs: 185,
+    leadWave: 'square',
+    leadCutoffHz: 2200,
+    leadGain: 0.58,
+    bassGain: 0.72,
+    percussion: 'bell',
+    melody: JINGLE_BELLS_MELODY,
+    bass: JINGLE_BELLS_BASS,
+  },
+};
 
 type AudioWindow = Window & {
   webkitAudioContext?: typeof AudioContext;
@@ -92,6 +274,13 @@ class RaceSoundEffects {
   private activeBrake: ActiveBrake | null = null;
   private brakeStopTimer: number | null = null;
 
+  // 8-битная фоновая музыка трасс на Web Audio API
+  private musicTimer: number | null = null;
+  private musicTrackId: MusicTrackId | null = null;
+  private musicPaused = false;
+  private musicStep = 0;
+  private lastUiHoverAt = 0;
+
   public isMuted(): boolean {
     return this.muted;
   }
@@ -101,9 +290,13 @@ class RaceSoundEffects {
     saveMutedState(this.muted);
 
     if (this.muted) {
-      this.stopAllLoops();
+      this.stopNitro();
+      this.stopBraking();
     } else {
       this.unlock();
+      if (this.musicTrackId && !this.musicPaused && this.musicTimer === null) {
+        this.scheduleMusicTimer();
+      }
     }
 
     if (this.ctx && this.masterGain) {
@@ -118,6 +311,272 @@ class RaceSoundEffects {
     const ctx = this.ensureContext();
     if (ctx && ctx.state === 'suspended') {
       void ctx.resume().catch(() => {});
+    }
+  }
+
+  /** Лёгкий приятный 8-битный «блип» при наведении на кнопку или карточку в меню. */
+  public playUiHover(): void {
+    if (this.muted) return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastUiHoverAt < UI_HOVER_COOLDOWN_MS) return;
+    this.lastUiHoverAt = nowMs;
+
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || ctx.state !== 'running') return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(620, now);
+    osc.frequency.exponentialRampToValueAtTime(930, now + 0.036);
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(3200, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(UI_HOVER_VOLUME, now + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.046);
+    osc.connect(filter).connect(gain).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.055);
+  }
+
+  /** Чёткий сочный 8-битный звук нажатия кнопки в меню и гараже. */
+  public playUiClick(): void {
+    if (this.muted) return;
+    const ctx = this.readyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    this.playUiTone(ctx, now, 523.25, 0.042, UI_CLICK_VOLUME * 0.72, 'square', 2400);
+    this.playUiTone(ctx, now + 0.032, 783.99, 0.085, UI_CLICK_VOLUME * 0.85, 'triangle', 3400);
+  }
+
+  /** Бодрый аркадный 3-нотный аккорд запуска гонки или подтверждения выбора. */
+  public playUiConfirm(): void {
+    if (this.muted) return;
+    const ctx = this.readyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    this.playUiTone(ctx, now, 523.25, 0.055, UI_CLICK_VOLUME * 0.7, 'square', 2400);
+    this.playUiTone(ctx, now + 0.045, 659.25, 0.06, UI_CLICK_VOLUME * 0.75, 'square', 2600);
+    this.playUiTone(ctx, now + 0.09, 1046.5, 0.13, UI_CLICK_VOLUME * 0.9, 'triangle', 3800);
+  }
+
+  /** Мягкий нисходящий 8-битный звук закрытия окна или возврата назад. */
+  public playUiBack(): void {
+    if (this.muted) return;
+    const ctx = this.readyContext();
+    if (!ctx || !this.masterGain) return;
+
+    const now = ctx.currentTime;
+    this.playUiTone(ctx, now, 659.25, 0.045, UI_CLICK_VOLUME * 0.65, 'triangle', 2600);
+    this.playUiTone(ctx, now + 0.04, 440.0, 0.08, UI_CLICK_VOLUME * 0.72, 'triangle', 2200);
+  }
+
+  private playUiTone(
+    ctx: AudioContext,
+    startAt: number,
+    freq: number,
+    durSec: number,
+    volume: number,
+    wave: OscillatorType,
+    cutoffHz: number,
+  ): void {
+    if (!this.masterGain) return;
+    const osc = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = wave;
+    osc.frequency.setValueAtTime(freq, startAt);
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(cutoffHz, startAt);
+    gain.gain.setValueAtTime(0.0001, startAt);
+    gain.gain.linearRampToValueAtTime(volume, startAt + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startAt + durSec);
+    osc.connect(filter).connect(gain).connect(this.masterGain);
+    osc.start(startAt);
+    osc.stop(startAt + durSec + 0.015);
+  }
+
+  /** Мягкий хруст/скольжение шин по льду и снегу при входе в лёгкий занос. */
+  public playIceSkid(): void {
+    if (this.muted) return;
+    const ctx = this.readyContext();
+    if (!ctx || !this.masterGain || !this.noiseBuffer) return;
+
+    const now = ctx.currentTime;
+    const duration = 0.36;
+
+    const groupGain = ctx.createGain();
+    groupGain.gain.setValueAtTime(0.0001, now);
+    groupGain.gain.linearRampToValueAtTime(ICE_SKID_VOLUME, now + 0.04);
+    groupGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    groupGain.connect(this.masterGain);
+
+    // Морозный шорох скольжения по насту/льду
+    const noise = ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(2400, now);
+    filter.frequency.exponentialRampToValueAtTime(1200, now + duration);
+    filter.Q.setValueAtTime(2.2, now);
+    noise.connect(filter).connect(groupGain);
+    noise.start(now);
+    noise.stop(now + duration + 0.02);
+
+    // Короткий кристальный ледяной перелив
+    const chime = ctx.createOscillator();
+    chime.type = 'triangle';
+    chime.frequency.setValueAtTime(1180, now);
+    chime.frequency.exponentialRampToValueAtTime(760, now + 0.2);
+    const chimeGain = ctx.createGain();
+    chimeGain.gain.setValueAtTime(0.24, now);
+    chimeGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    chime.connect(chimeGain).connect(groupGain);
+    chime.start(now);
+    chime.stop(now + 0.24);
+
+    window.setTimeout(() => groupGain.disconnect(), Math.ceil((duration + 0.08) * 1000));
+  }
+
+  /** Запускает 8-битную фоновую мелодию выбранной трассы на Web Audio API. */
+  public startMusic(trackId: MusicTrackId): void {
+    this.musicTrackId = trackId;
+    this.musicPaused = false;
+    this.musicStep = 0;
+    this.clearMusicTimer();
+    if (!this.muted) {
+      this.readyContext();
+      this.playMusicStep();
+      this.scheduleMusicTimer();
+    }
+  }
+
+  /** Ставит фоновую мелодию на паузу или возобновляет её (при паузе/справке). */
+  public setMusicPaused(paused: boolean): void {
+    if (!this.musicTrackId) return;
+    this.musicPaused = paused;
+    if (paused) {
+      this.clearMusicTimer();
+    } else if (!this.muted && this.musicTimer === null) {
+      this.readyContext();
+      this.scheduleMusicTimer();
+    }
+  }
+
+  /** Полностью останавливает фоновую музыку (финиш, авария, выход со сцены). */
+  public stopMusic(): void {
+    this.musicTrackId = null;
+    this.musicPaused = false;
+    this.clearMusicTimer();
+  }
+
+  private clearMusicTimer(): void {
+    if (this.musicTimer !== null) {
+      window.clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+  }
+
+  private scheduleMusicTimer(): void {
+    this.clearMusicTimer();
+    if (!this.musicTrackId) return;
+    const stepMs = MUSIC_TRACKS[this.musicTrackId].stepMs;
+    this.musicTimer = window.setInterval(() => {
+      if (!this.musicTrackId || this.musicPaused || this.muted) return;
+      this.playMusicStep();
+    }, stepMs);
+  }
+
+  private playMusicStep(): void {
+    if (!this.musicTrackId) return;
+    const ctx = this.readyContext();
+    if (!ctx || !this.masterGain || ctx.state !== 'running') return;
+
+    const track = MUSIC_TRACKS[this.musicTrackId];
+    const len = track.melody.length;
+    const idx = this.musicStep % len;
+    this.musicStep = (idx + 1) % len;
+
+    const now = ctx.currentTime;
+    const stepSec = track.stepMs / 1000;
+
+    // 1. 8-битная ведущая мелодия
+    const leadNote = track.melody[idx];
+    if (leadNote && leadNote !== '-') {
+      const freq = NOTE_FREQ[leadNote];
+      if (freq) {
+        let sustainSteps = 1;
+        while (sustainSteps < 4 && track.melody[(idx + sustainSteps) % len] === '-') {
+          sustainSteps += 1;
+        }
+        const dur = stepSec * sustainSteps * 0.88;
+        const osc = ctx.createOscillator();
+        const filter = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+        osc.type = track.leadWave;
+        osc.frequency.setValueAtTime(freq, now);
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(track.leadCutoffHz, now);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(MUSIC_VOLUME * track.leadGain, now + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+        osc.connect(filter).connect(gain).connect(this.masterGain);
+        osc.start(now);
+        osc.stop(now + dur + 0.02);
+      }
+    }
+
+    // 2. Тёплый 8-битный треугольный бас
+    const bassNote = track.bass[idx];
+    if (bassNote) {
+      const bassFreq = NOTE_FREQ[bassNote];
+      if (bassFreq) {
+        const dur = stepSec * 1.75;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(bassFreq, now);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(MUSIC_VOLUME * track.bassGain, now + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+        osc.connect(gain).connect(this.masterGain);
+        osc.start(now);
+        osc.stop(now + dur + 0.02);
+      }
+    }
+
+    // 3. Лёгкая 8-битная перкуссия (бубенцы для зимы/праздника или хэт+малый барабан для аркадной гонки)
+    if (this.noiseBuffer) {
+      if (track.percussion === 'bell' && idx % 4 === 2) {
+        const bell = ctx.createBufferSource();
+        bell.buffer = this.noiseBuffer;
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.setValueAtTime(5800, now);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(MUSIC_VOLUME * 0.24, now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+        bell.connect(hp).connect(gain).connect(this.masterGain);
+        bell.start(now);
+        bell.stop(now + 0.085);
+      } else if (track.percussion === 'arcade' && (idx % 4 === 2 || idx % 8 === 4)) {
+        const isSnare = idx % 8 === 4;
+        const perc = ctx.createBufferSource();
+        perc.buffer = this.noiseBuffer;
+        const filter = ctx.createBiquadFilter();
+        filter.type = isSnare ? 'bandpass' : 'highpass';
+        filter.frequency.setValueAtTime(isSnare ? 1900 : 6500, now);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(MUSIC_VOLUME * (isSnare ? 0.22 : 0.16), now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + (isSnare ? 0.08 : 0.045));
+        perc.connect(filter).connect(gain).connect(this.masterGain);
+        perc.start(now);
+        perc.stop(now + (isSnare ? 0.09 : 0.055));
+      }
     }
   }
 
@@ -360,10 +819,11 @@ class RaceSoundEffects {
     window.setTimeout(() => groupGain.disconnect(), Math.ceil(totalSec * 1000));
   }
 
-  /** Останавливает все зацикленные звуки (пауза, финиш, авария, смена сцены). */
+  /** Останавливает все зацикленные звуки и фоновую музыку (пауза, финиш, авария, смена сцены). */
   public stopAllLoops(): void {
     this.stopNitro();
     this.stopBraking();
+    this.stopMusic();
   }
 
   private ensureContext(): AudioContext | null {

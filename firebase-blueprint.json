@@ -2,12 +2,12 @@
   "entities": {
     "LeaderboardSlot": {
       "title": "LeaderboardSlot",
-      "description": "A single ranked Top-3 record slot for one of the three racing levels.",
+      "description": "A single ranked Top-3 record slot for one of the five racing levels.",
       "type": "object",
       "properties": {
         "levelIndex": {
           "type": "integer",
-          "description": "Zero-based level index (0, 1, or 2)."
+          "description": "Zero-based level index (0, 1, 2, 3, or 4)."
         },
         "place": {
           "type": "integer",
@@ -63,7 +63,7 @@
       "schema": {
         "$ref": "#/entities/LeaderboardSlot"
       },
-      "description": "Global online Top-3 leaderboard slots (fixed IDs level_0_place_1 through level_2_place_3). Non-deletable and strictly faster on update."
+      "description": "Global online Top-3 leaderboard slots (fixed IDs level_0_place_1 through level_4_place_3). Non-deletable and strictly faster on update."
     }
   }
 }

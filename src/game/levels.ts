@@ -1,6 +1,8 @@
 import type { BuildingSet } from './buildings';
 import { GAME_CONFIG } from './gameConfig';
 import type { RoadTheme } from './pixelArt';
+import type { RoadDecalSet } from './roadDecals';
+import type { MusicTrackId } from './soundEffects';
 
 export type LevelConfig = {
   name: string;
@@ -16,6 +18,12 @@ export type LevelConfig = {
   roadworks: number; // сколько участков дорожных работ на уровне (равномерно по трассе)
   phase2: boolean; // включается ли с середины трассы фаза 2 (вечер, больше препятствий)
   buildings?: BuildingSet; // какие домики стоят на обочине (нет — обочина пустая)
+  roadDecals?: RoadDecalSet; // набор плоских деталей на асфальте (по умолчанию 'default')
+  icePatches?: boolean; // появляются ли на дороге пятна льда и снега с лёгким заносом
+  coneKeys?: string[]; // альтернативные текстуры конусов (например, новогодние полосатые)
+  finishArchKey?: string; // праздничная арка над финишной чертой
+  snowfall?: boolean; // лёгкий декоративный снегопад поверх экрана
+  musicTrack?: MusicTrackId; // 8-битная фоновая мелодия трассы на Web Audio API
   tutorial?: LevelTutorial; // подсказка перед первым стартом уровня
   theme: RoadTheme;
 };
@@ -24,6 +32,7 @@ export type LevelTutorial = {
   title: string;
   text: string;
   icons: string[]; // ключи текстур, которые показываются в подсказке
+  iconScale?: number; // масштаб иконок подсказки (если не задан — берётся roadworksSpriteScale)
 };
 
 export const LEVELS: LevelConfig[] = [
@@ -41,6 +50,7 @@ export const LEVELS: LevelConfig[] = [
     roadworks: 0,
     phase2: false,
     buildings: 'village',
+    musicTrack: 'arcade',
     theme: {
       side: 0x3e8948,
       sideDark: 0x265c42,
@@ -63,6 +73,7 @@ export const LEVELS: LevelConfig[] = [
     roadworks: 0,
     phase2: true, // вторая волна (вечер) с середины трассы — только на этом уровне
     buildings: 'desert',
+    musicTrack: 'arcade',
     theme: {
       side: 0xe4a672,
       sideDark: 0xb86f50,
@@ -85,6 +96,7 @@ export const LEVELS: LevelConfig[] = [
     roadworks: 3,
     phase2: false,
     buildings: 'industrial',
+    musicTrack: 'arcade',
     tutorial: {
       title: 'ДОРОЖНЫЕ РАБОТЫ',
       text:
@@ -104,6 +116,69 @@ export const LEVELS: LevelConfig[] = [
       curb: 0x8f9bb0,
       asphalt: 0x3a4466,
       line: 0xfee761, // жёлтая временная разметка — как на ремонте
+    },
+  },
+  {
+    name: 'Уровень 4 — Зимняя трасса',
+    length: 15500,
+    maxSpeed: 370, // 148 км/ч
+    accelerationFactor: 0.9,
+    spawnGap: 245,
+    coneChance: 0.35,
+    trafficMinSpeed: 140,
+    trafficMaxSpeed: 225,
+    oncomingLanes: 2, // встречный трафик в 2 левых полосах
+    oncomingSpeed: 160,
+    roadworks: 0,
+    phase2: false,
+    buildings: 'winter',
+    roadDecals: 'winter',
+    icePatches: true,
+    snowfall: true,
+    musicTrack: 'winter',
+    tutorial: {
+      title: 'ГОЛОЛЁД И СНЕГ',
+      text:
+        'На зимней дороге встречаются пятна льда и снежные наносы.\n' +
+        'При наезде машину слегка поведёт в сторону на 1 секунду,\n' +
+        'а руль станет чуть плавнее — жизнь при этом не теряется.\n\n' +
+        'Объезжай лёд заранее или мягко выравнивай машину рулём!',
+      icons: ['winter_ice_1', 'winter_snow_1', 'winter_ice_3'],
+      iconScale: 1,
+    },
+    theme: {
+      side: 0xd9e6f2,
+      sideDark: 0xc2d5e8,
+      curb: 0x95abc4,
+      asphalt: 0x34425c,
+      line: 0xffffff,
+    },
+  },
+  {
+    name: 'Уровень 5 — Новогодняя трасса',
+    length: 13500,
+    maxSpeed: 360, // 144 км/ч — спокойный праздничный темп
+    accelerationFactor: 1,
+    spawnGap: 255,
+    coneChance: 0.45,
+    trafficMinSpeed: 135,
+    trafficMaxSpeed: 215,
+    oncomingLanes: 0, // спокойный праздничный заезд без встречки и без льда
+    oncomingSpeed: 0,
+    roadworks: 0,
+    phase2: false,
+    buildings: 'newyear',
+    roadDecals: 'newyear',
+    coneKeys: ['hny_cone_1', 'hny_cone_2'],
+    finishArchKey: 'hny_finish_arch',
+    snowfall: true,
+    musicTrack: 'holiday',
+    theme: {
+      side: 0xd2e4f0,
+      sideDark: 0xb8cfe3,
+      curb: 0x9cb4cc,
+      asphalt: 0x2d3854,
+      line: 0xfee761, // золотистая праздничная разметка
     },
   },
 ];

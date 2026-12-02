@@ -1,7 +1,7 @@
 # Security Specification — Global Online Top-3 Leaderboard
 
 ## 1. Data Invariants
-1. **Fixed Top-3 Capacity**: Only 9 document IDs may exist in `/leaderboardSlots/{slotId}`: `level_{0|1|2}_place_{1|2|3}`. No 4th place or arbitrary document ID is permitted.
+1. **Fixed Top-3 Capacity**: Only 15 document IDs may exist in `/leaderboardSlots/{slotId}`: `level_{0|1|2|3|4}_place_{1|2|3}`. No 4th place, 6th level (`level_5_*`), or arbitrary document ID is permitted.
 2. **Slot-Payload Consistency**: `slotId` must strictly equal `'level_' + string(levelIndex) + '_place_' + string(place)`.
 3. **Non-Resettable / Monotonic Records**: Deleting any slot is strictly forbidden (`allow delete: if false`). Updating an existing slot is only allowed when `incoming().timeMs < existing().timeMs` (strictly faster time).
 4. **Verified Writer Identity**: Every create/update requires a signed-in user with `request.auth.token.email_verified == true` and `incoming().updatedByUid == request.auth.uid`.

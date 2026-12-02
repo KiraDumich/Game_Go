@@ -3,8 +3,9 @@ import { getDeviceType, track, type ObstacleAnalyticsKind } from '../analytics';
 import { loadBuildingAssets, pickBuildingKey, type BuildingSet } from './buildings';
 import { findCar, loadCarAssets, loadSelectedCarId } from './cars';
 import { DISPLAY_FONT, UI_FONT, UI_FONT_REGULAR } from './fonts';
+import { showGoogleAuthModal } from './authModal';
 import { signInWithGoogle } from './firebase';
-import { loadRoadDecalAssets, pickRoadDecalKey } from './roadDecals';
+import { loadRoadDecalAssets, pickRoadDecalKey, pickWinterSlipKey } from './roadDecals';
 import { GAME_CONFIG } from './gameConfig';
 import {
   DEFAULT_NICKNAME,
@@ -162,14 +163,21 @@ export class GameScene extends Phaser.Scene {
   private nitroFlame!: Phaser.GameObjects.Image;
   private eveningOverlay!: Phaser.GameObjects.Rectangle;
   private speedLines: Phaser.GameObjects.Rectangle[] = [];
+  private snowflakes: Array<{ sprite: Phaser.GameObjects.Rectangle; vy: number; driftAmp: number; phase: number }> = [];
   private finishLine?: Phaser.GameObjects.Image;
+  private finishArch?: Phaser.GameObjects.Image;
   private obstacles: Obstacle[] = [];
   private scenery: Phaser.GameObjects.Image[] = []; // домики на обочине и детали асфальта: только картинка
+  private icePatches: Phaser.GameObjects.Image[] = []; // скользкие пятна льда и снега на зимнем уровне
+  private lastIcePatchKey?: string;
+  private distanceSinceIce = 0;
+  private icePatchGap = 0;
   private lastBuilding: (Phaser.GameObjects.Image | undefined)[] = []; // самый верхний домик слева / справа
   private buildingGap: number[] = []; // через сколько px над ним появится следующий
   private lastDecal?: Phaser.GameObjects.Image; // самая верхняя деталь на асфальте (лужа, трещина...)
   private decalGap = 0;
   private nitroSparkAt = 0;
+  private slipSparkAt = 0;
 
   private cursors!: Phaser.Types.Input.Keyboard.CursorKeys;
   private wasd!: Record<'up' | 'down' | 'left' | 'right', Phaser.Input.Keyboard.Key>;
@@ -202,6 +210,7 @@ export class GameScene extends Phaser.Scene {
   private progressMarker!: Phaser.GameObjects.Rectangle;
   private centerText!: Phaser.GameObjects.Text;
   private finishActionBtn?: Phaser.GameObjects.Text;
+  private closeAuthModal?: () => void;
   private resultButtons: Phaser.GameObjects.GameObject[] = [];
   private phaseBanner!: Phaser.GameObjects.Text;
   private pauseOverlay!: Phaser.GameObjects.Container;
@@ -249,6 +258,10 @@ export class GameScene extends Phaser.Scene {
   private nextRoadworks = 0; // какой по счёту участок дорожных работ появится следующим
   private closedLane = -1; // полоса, перекрытая дорожными работами (-1 — нет)
   private closedLaneEnd?: ObstacleSprite; // последний барьер участка: пока он выше экрана, полоса закрыта
+  private slipUntil = 0; // момент окончания лёгкого заноса на льду/снегу, мс
+  private slipDriftVelocity = 0; // затухающий боковой увод при наезде на лёд/снег, px/с
+  private lateralVelocity = 0; // текущая боковая скорость игрока (используется для мягкой инерции на льду)
+  private lastSlipPatch?: Phaser.GameObjects.Image; // последнее задетое пятно льда/снега (чтобы не триггерить каждый кадр)
 
   constructor() {
     super('GameScene');
@@ -280,13 +293,20 @@ export class GameScene extends Phaser.Scene {
     this.lastHitObstacle = 'cone';
     this.obstacles = [];
     this.scenery = [];
+    this.icePatches = [];
+    this.lastIcePatchKey = undefined;
+    this.distanceSinceIce = 0;
+    this.icePatchGap = this.randomIcePatchGap();
     this.speedLines = [];
+    this.snowflakes = [];
     this.nitroSparkAt = 0;
+    this.slipSparkAt = 0;
     this.lastDecal = undefined;
     this.decalGap = this.randomDecalGap();
     this.lastBuilding = [undefined, undefined];
     this.buildingGap = [this.randomBuildingGap(), this.randomBuildingGap()];
     this.finishLine = undefined;
+    this.finishArch = undefined;
     this.state = 'countdown';
     this.raceStartAt = this.time.now + GAME_CONFIG.countdownMs;
     this.raceTime = 0;
@@ -301,8 +321,14 @@ export class GameScene extends Phaser.Scene {
     this.nextRoadworks = 0;
     this.closedLane = -1;
     this.closedLaneEnd = undefined;
+    this.slipUntil = 0;
+    this.slipDriftVelocity = 0;
+    this.lateralVelocity = 0;
+    this.lastSlipPatch = undefined;
     this.tutorialPanel = undefined;
     this.finishActionBtn = undefined;
+    this.closeAuthModal?.();
+    this.closeAuthModal = undefined;
     this.resultButtons = [];
     this.isMobileUi = isMobileScene(this);
     this.isPortrait = isPortraitScene(this);
@@ -319,7 +345,11 @@ export class GameScene extends Phaser.Scene {
     this.joystickArrowRight = undefined;
 
     raceSfx.stopAllLoops();
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => raceSfx.stopAllLoops());
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      raceSfx.stopAllLoops();
+      this.closeAuthModal?.();
+      this.closeAuthModal = undefined;
+    });
 
     this.createTextures();
     createRoadworksAnimations(this);
@@ -372,18 +402,21 @@ export class GameScene extends Phaser.Scene {
     const seconds = delta / 1000;
     this.raceTime += delta;
     this.updateSpeed(time, seconds);
-    this.steer(seconds);
+    this.steer(time, seconds);
     this.updateTrafficAvoidance(seconds);
     this.scrollWorld(seconds);
     this.spawnBuildings();
     this.spawnDecals();
+    this.spawnIcePatches();
     this.spawnObstacles();
     this.spawnRoadworks();
+    this.checkIceSlip(time);
     this.checkCollisions(time);
     this.checkPhase();
     this.checkFinish();
     this.updatePlayerLook(time, seconds);
     this.updateSpeedLines(time, seconds);
+    this.updateSnowfall(time, seconds);
     this.updateHud(time);
   }
 
@@ -477,6 +510,43 @@ export class GameScene extends Phaser.Scene {
       .setDepth(4.5);
 
     this.createSpeedLines();
+    if (this.level.snowfall) this.createSnowfall();
+  }
+
+  private createSnowfall(): void {
+    const { width, height } = this.scale;
+    const count = this.isPortrait ? 22 : 28;
+    for (let i = 0; i < count; i++) {
+      const size = i % 3 === 0 ? 3 : 2;
+      const color = i % 4 === 0 ? 0xcceeff : 0xffffff;
+      const sprite = this.add
+        .rectangle(Phaser.Math.Between(0, width), Phaser.Math.Between(0, height), size, size, color, 0.72)
+        .setDepth(4.8);
+      this.snowflakes.push({
+        sprite,
+        vy: Phaser.Math.FloatBetween(42, 95),
+        driftAmp: Phaser.Math.FloatBetween(10, 26),
+        phase: Phaser.Math.FloatBetween(0, Math.PI * 2),
+      });
+    }
+  }
+
+  private updateSnowfall(time: number, seconds: number): void {
+    if (this.snowflakes.length === 0) return;
+    const { width, height } = this.scale;
+    const t = time * 0.0018;
+    for (const flake of this.snowflakes) {
+      flake.sprite.y += (flake.vy + this.speed * 0.25) * seconds;
+      flake.sprite.x += Math.sin(t + flake.phase) * flake.driftAmp * seconds;
+      if (flake.sprite.y > height + 6) {
+        flake.sprite.y = -6;
+        flake.sprite.x = Phaser.Math.Between(0, width);
+      } else if (flake.sprite.x < -6) {
+        flake.sprite.x = width + 4;
+      } else if (flake.sprite.x > width + 6) {
+        flake.sprite.x = -4;
+      }
+    }
   }
 
   private createSpeedLines(): void {
@@ -1210,9 +1280,15 @@ export class GameScene extends Phaser.Scene {
         .setStrokeStyle(1, 0x3b4a6e, 0.9)
         .setDepth(9)
         .setInteractive({ useHandCursor: true })
-        .on('pointerover', () => bg.setFillStyle(0x1b2440, 0.94).setStrokeStyle(1, keyColor, 1))
+        .on('pointerover', () => {
+          bg.setFillStyle(0x1b2440, 0.94).setStrokeStyle(1, keyColor, 1);
+          raceSfx.playUiHover();
+        })
         .on('pointerout', () => bg.setFillStyle(0x0f1424, 0.86).setStrokeStyle(1, 0x3b4a6e, 0.9))
-        .on('pointerdown', onClick);
+        .on('pointerdown', () => {
+          raceSfx.playUiClick();
+          onClick();
+        });
 
       const capCenterX = x + 10 + keyW / 2;
       const centerY = topY + btnH / 2;
@@ -1282,9 +1358,15 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(0.5)
       .setInteractive({ useHandCursor: true })
-      .on('pointerover', () => resumeBtn.setBackgroundColor('#fff08a'))
+      .on('pointerover', () => {
+        resumeBtn.setBackgroundColor('#fff08a');
+        raceSfx.playUiHover();
+      })
       .on('pointerout', () => resumeBtn.setBackgroundColor('#fee761'))
-      .on('pointerdown', () => this.resumeGame(this.time.now));
+      .on('pointerdown', () => {
+        raceSfx.playUiClick();
+        this.resumeGame(this.time.now);
+      });
 
     const soundLabel = () => (raceSfx.isMuted() ? '🔇 ЗВУК: ВЫКЛ' : '🔊 ЗВУК: ВКЛ');
     const soundBtn = this.add
@@ -1297,10 +1379,14 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(0.5)
       .setInteractive({ useHandCursor: true })
-      .on('pointerover', () => soundBtn.setBackgroundColor('#2a385c'))
+      .on('pointerover', () => {
+        soundBtn.setBackgroundColor('#2a385c');
+        raceSfx.playUiHover();
+      })
       .on('pointerout', () => soundBtn.setBackgroundColor('#1d2742'))
       .on('pointerdown', () => {
         const muted = raceSfx.toggleMuted();
+        if (!muted) raceSfx.playUiClick();
         soundBtn.setText(soundLabel()).setColor(muted ? '#94a3b8' : '#7dd3fc');
       });
 
@@ -1314,9 +1400,15 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(0.5)
       .setInteractive({ useHandCursor: true })
-      .on('pointerover', () => menuBtn.setBackgroundColor('#364468'))
+      .on('pointerover', () => {
+        menuBtn.setBackgroundColor('#364468');
+        raceSfx.playUiHover();
+      })
       .on('pointerout', () => menuBtn.setBackgroundColor('#26314d'))
-      .on('pointerdown', () => this.exitToMenu());
+      .on('pointerdown', () => {
+        raceSfx.playUiBack();
+        this.exitToMenu();
+      });
 
     this.pauseOverlay = this.add
       .container(0, 0, [shade, card, accent, title, hint, resumeBtn, soundBtn, menuBtn])
@@ -1396,9 +1488,15 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(0.5)
       .setInteractive({ useHandCursor: true })
-      .on('pointerover', () => resumeBtn.setBackgroundColor('#fff08a'))
+      .on('pointerover', () => {
+        resumeBtn.setBackgroundColor('#fff08a');
+        raceSfx.playUiHover();
+      })
       .on('pointerout', () => resumeBtn.setBackgroundColor('#fee761'))
-      .on('pointerdown', () => this.resumeGame(this.time.now));
+      .on('pointerdown', () => {
+        raceSfx.playUiClick();
+        this.resumeGame(this.time.now);
+      });
 
     const menuBtn = this.add
       .text(cx + (this.isPortrait ? 96 : 114), btnY, this.isMobileUi ? 'В МЕНЮ' : 'В МЕНЮ [Q]', {
@@ -1410,9 +1508,15 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(0.5)
       .setInteractive({ useHandCursor: true })
-      .on('pointerover', () => menuBtn.setBackgroundColor('#364468'))
+      .on('pointerover', () => {
+        menuBtn.setBackgroundColor('#364468');
+        raceSfx.playUiHover();
+      })
       .on('pointerout', () => menuBtn.setBackgroundColor('#26314d'))
-      .on('pointerdown', () => this.exitToMenu());
+      .on('pointerdown', () => {
+        raceSfx.playUiBack();
+        this.exitToMenu();
+      });
 
     items.push(resumeBtn, menuBtn);
     this.helpOverlay = this.add.container(0, 0, items).setDepth(31).setVisible(false);
@@ -1500,7 +1604,9 @@ export class GameScene extends Phaser.Scene {
     this.state = 'paused';
     this.pausedAt = time;
     this.resetMobileInputs();
-    raceSfx.stopAllLoops();
+    raceSfx.stopNitro();
+    raceSfx.stopBraking();
+    raceSfx.setMusicPaused(true);
     this.tweens.pauseAll(); // замирают всплывающие надписи и отлетающие препятствия
     this.anims.pauseAll(); // и мигалки с рабочими
     this.centerText.setVisible(false); // отсчёт 3-2-1 не должен наезжать на PAUSE; updateCountdown покажет его снова
@@ -1512,7 +1618,9 @@ export class GameScene extends Phaser.Scene {
     this.state = 'help';
     this.pausedAt = time;
     this.resetMobileInputs();
-    raceSfx.stopAllLoops();
+    raceSfx.stopNitro();
+    raceSfx.stopBraking();
+    raceSfx.setMusicPaused(true);
     this.tweens.pauseAll();
     this.anims.pauseAll();
     this.centerText.setVisible(false);
@@ -1521,12 +1629,13 @@ export class GameScene extends Phaser.Scene {
 
   private resumeGame(time: number): void {
     // Таймеры хранят момент времени, а time шёл и во время паузы.
-    // Сдвигаем их на длину паузы, иначе нитро и неуязвимость «сгорят» на паузе.
+    // Сдвигаем их на длину паузы, иначе нитро, занос и неуязвимость «сгорят» на паузе.
     const pauseDuration = time - this.pausedAt;
     this.raceStartAt += pauseDuration;
     this.nitroUntil += pauseDuration;
     this.nitroReadyAt += pauseDuration;
     this.invulnerableUntil += pauseDuration;
+    this.slipUntil += pauseDuration;
 
     this.forgetKeyPresses();
     this.tweens.resumeAll();
@@ -1538,6 +1647,9 @@ export class GameScene extends Phaser.Scene {
     const remainingNitroMs = this.nitroUntil - time;
     if (this.state === 'racing' && remainingNitroMs > 150) {
       raceSfx.playNitroBoost(remainingNitroMs);
+    }
+    if (this.state === 'racing') {
+      raceSfx.setMusicPaused(false);
     }
   }
 
@@ -1565,7 +1677,8 @@ export class GameScene extends Phaser.Scene {
     const iconSpacing = this.isPortrait
       ? Math.min(115, (width - 88) / Math.max(1, tutorial.icons.length - 1))
       : TUTORIAL_ICON_SPACING;
-    const iconScale = this.isPortrait ? 3 : GAME_CONFIG.roadworksSpriteScale;
+    const baseIconScale = tutorial.iconScale ?? GAME_CONFIG.roadworksSpriteScale;
+    const iconScale = this.isPortrait ? baseIconScale * 0.78 : baseIconScale;
     const firstIconX = width / 2 - ((tutorial.icons.length - 1) * iconSpacing) / 2;
     const iconsY = this.isPortrait ? 200 : 176;
     const icons = tutorial.icons.map((key, i) =>
@@ -1591,7 +1704,11 @@ export class GameScene extends Phaser.Scene {
       })
       .setOrigin(0.5)
       .setInteractive({ useHandCursor: true })
-      .on('pointerdown', () => this.dismissTutorial(this.time.now));
+      .on('pointerover', () => raceSfx.playUiHover())
+      .on('pointerdown', () => {
+        raceSfx.playUiConfirm();
+        this.dismissTutorial(this.time.now);
+      });
 
     this.tutorialPanel = this.add.container(0, 0, [shade, title, ...icons, text, hint]).setDepth(28);
   }
@@ -1630,6 +1747,9 @@ export class GameScene extends Phaser.Scene {
     this.forgetKeyPresses(); // Space, нажатый на отсчёте, не включает нитро на старте
     this.centerText.setVisible(false);
     this.showPopup(this.scale.width / 2, this.scale.height / 2, 'GO!', '#63c74d');
+    if (this.level.musicTrack) {
+      raceSfx.startMusic(this.level.musicTrack);
+    }
     track('race_start', {
       level: this.levelIndex + 1,
       car_id: this.selectedCarId,
@@ -1712,30 +1832,83 @@ export class GameScene extends Phaser.Scene {
     raceSfx.updateBraking(isBrakingAudio, speedRatio);
   }
 
-  private steer(seconds: number): void {
+  private steer(time: number, seconds: number): void {
     let keyDx = 0;
     if (this.isDown('left')) keyDx -= 1;
     if (this.isDown('right')) keyDx += 1;
 
+    let desiredVx = 0;
+    let steerAxis = 0;
     if (keyDx !== 0) {
-      this.player.x = this.clampCarX(this.player.x + keyDx * GAME_CONFIG.steerSpeed * seconds);
+      steerAxis = keyDx;
+      desiredVx = keyDx * GAME_CONFIG.steerSpeed;
+    } else {
+      const absX = Math.abs(this.joystickInputX);
+      if (absX > JOYSTICK_X_DEADZONE) {
+        const normalized = (absX - JOYSTICK_X_DEADZONE) / (1 - JOYSTICK_X_DEADZONE);
+        const curved = Math.pow(normalized, JOYSTICK_STEER_EXPONENT);
+        steerAxis = Math.sign(this.joystickInputX) * curved;
+        desiredVx = steerAxis * GAME_CONFIG.steerSpeed * JOYSTICK_STEER_MULTIPLIER;
+      }
+    }
+
+    // Мягкий занос на льду и снегу (Уровень 4): лёгкая инерция руля и плавно затухающий увод в сторону на ~1 с
+    if (time < this.slipUntil) {
+      const remainRatio = Phaser.Math.Clamp((this.slipUntil - time) / GAME_CONFIG.iceSlipDurationMs, 0, 1);
+      const driftVx = this.slipDriftVelocity * remainRatio;
+      const targetVx = desiredVx + driftVx;
+      this.lateralVelocity = Phaser.Math.Linear(
+        this.lateralVelocity,
+        targetVx,
+        Math.min(1, seconds * GAME_CONFIG.iceSlipSteeringLerp),
+      );
+      this.player.x = this.clampCarX(this.player.x + this.lateralVelocity * seconds);
+      const slideTilt = Phaser.Math.Clamp(
+        (this.lateralVelocity / GAME_CONFIG.steerSpeed) * (STEER_TILT_DEG + GAME_CONFIG.iceSlipTiltExtraDeg),
+        -(STEER_TILT_DEG + GAME_CONFIG.iceSlipTiltExtraDeg),
+        STEER_TILT_DEG + GAME_CONFIG.iceSlipTiltExtraDeg,
+      );
+      this.player.angle = Phaser.Math.Linear(this.player.angle, slideTilt, Math.min(1, seconds * 12));
+
+      if (time >= this.slipSparkAt && this.speed > 40) {
+        this.slipSparkAt = time + 95;
+        this.spawnIceSlipSpark();
+      }
+      return;
+    }
+
+    this.lateralVelocity = desiredVx;
+
+    if (keyDx !== 0) {
+      this.player.x = this.clampCarX(this.player.x + desiredVx * seconds);
       this.player.angle = keyDx * STEER_TILT_DEG;
       return;
     }
 
-    const absX = Math.abs(this.joystickInputX);
-    if (absX > JOYSTICK_X_DEADZONE) {
-      const normalized = (absX - JOYSTICK_X_DEADZONE) / (1 - JOYSTICK_X_DEADZONE);
-      const curved = Math.pow(normalized, JOYSTICK_STEER_EXPONENT);
-      const steerAxis = Math.sign(this.joystickInputX) * curved;
-      const steerSpeed = GAME_CONFIG.steerSpeed * JOYSTICK_STEER_MULTIPLIER;
-      this.player.x = this.clampCarX(this.player.x + steerAxis * steerSpeed * seconds);
+    if (steerAxis !== 0) {
+      this.player.x = this.clampCarX(this.player.x + desiredVx * seconds);
       const targetAngle = steerAxis * STEER_TILT_DEG;
       this.player.angle = Phaser.Math.Linear(this.player.angle, targetAngle, Math.min(1, seconds * 24));
       return;
     }
 
     this.player.angle = Phaser.Math.Linear(this.player.angle, 0, Math.min(1, seconds * 16));
+  }
+
+  private spawnIceSlipSpark(): void {
+    const x = this.player.x + Phaser.Math.Between(-14, 14);
+    const y = this.player.y + this.player.displayHeight * 0.42;
+    const color = Math.random() < 0.55 ? 0xd8f3ff : 0x7dd3fc;
+    const spark = this.add.image(x, y, 'spark').setTint(color).setScale(1.15).setDepth(2.4);
+    this.tweens.add({
+      targets: spark,
+      x: x - Math.sign(this.lateralVelocity || 1) * Phaser.Math.Between(12, 26),
+      y: y + Phaser.Math.Between(24, 52),
+      alpha: 0,
+      scale: 0.25,
+      duration: 240,
+      onComplete: () => spark.destroy(),
+    });
   }
 
   private updatePlayerLook(time: number, _seconds: number): void {
@@ -1845,15 +2018,27 @@ export class GameScene extends Phaser.Scene {
     const step = this.speed * seconds;
     this.distance += step;
     this.distanceSinceSpawn += step;
+    this.distanceSinceIce += step;
     this.road.tilePositionY -= step;
 
     if (this.finishLine) this.finishLine.y += step;
+    if (this.finishArch) this.finishArch.y += step;
 
     const { height } = this.scale;
     for (const item of this.scenery) item.y += step;
     this.scenery = this.scenery.filter((item) => {
       const isGone = item.getTopCenter().y > height;
       if (isGone) item.destroy();
+      return !isGone;
+    });
+
+    for (const patch of this.icePatches) patch.y += step;
+    this.icePatches = this.icePatches.filter((patch) => {
+      const isGone = patch.getTopCenter().y > height;
+      if (isGone) {
+        if (this.lastSlipPatch === patch) this.lastSlipPatch = undefined;
+        patch.destroy();
+      }
       return !isGone;
     });
 
@@ -1948,7 +2133,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private addDecal(bottom: number): Phaser.GameObjects.Image {
-    const key = pickRoadDecalKey(this.lastDecal?.texture.key);
+    const key = pickRoadDecalKey(this.lastDecal?.texture.key, this.level.roadDecals ?? 'default');
     const decal = this.add
       .image(0, bottom, key)
       .setScale(GAME_CONFIG.roadDecalScale)
@@ -1967,6 +2152,67 @@ export class GameScene extends Phaser.Scene {
 
   private randomDecalGap(): number {
     return Phaser.Math.Between(GAME_CONFIG.roadDecalGapMin, GAME_CONFIG.roadDecalGapMax);
+  }
+
+  // --- Пятна льда и снега на дороге (Уровень 4) ---
+
+  private spawnIcePatches(): void {
+    if (!this.level.icePatches || this.finishLine || this.distanceSinceIce < this.icePatchGap) return;
+    this.distanceSinceIce = 0;
+    this.icePatchGap = this.randomIcePatchGap();
+    this.addIcePatch(-12);
+  }
+
+  private addIcePatch(bottom: number): Phaser.GameObjects.Image {
+    const key = pickWinterSlipKey(this.lastIcePatchKey);
+    const patch = this.add
+      .image(0, bottom, key)
+      .setOrigin(0.5, 1)
+      .setAlpha(0.95)
+      .setDepth(0.45); // чуть выше обычных деталей асфальта, под машинами и конусами
+
+    const half = patch.displayWidth / 2 + DECAL_EDGE_MARGIN;
+    patch.x = Phaser.Math.Between(this.roadLeft + half, this.roadLeft + ROAD_WIDTH - half);
+
+    this.icePatches.push(patch);
+    this.lastIcePatchKey = key;
+    return patch;
+  }
+
+  private randomIcePatchGap(): number {
+    return Phaser.Math.Between(GAME_CONFIG.icePatchGapMin, GAME_CONFIG.icePatchGapMax);
+  }
+
+  /** Проверяет наезд машины игрока на лёд/снег и запускает мягкий занос (~1 с) без потери жизни. */
+  private checkIceSlip(time: number): void {
+    if (!this.level.icePatches || this.speed < 45) return;
+
+    const playerBox = this.hitbox(this.player);
+    for (const patch of this.icePatches) {
+      if (patch === this.lastSlipPatch) continue;
+      const pw = patch.displayWidth * GAME_CONFIG.icePatchHitboxScale;
+      const ph = patch.displayHeight * GAME_CONFIG.icePatchHitboxScale;
+      const centerY = patch.y - patch.displayHeight / 2;
+      const patchBox = new Phaser.Geom.Rectangle(patch.x - pw / 2, centerY - ph / 2, pw, ph);
+      if (!Phaser.Geom.Intersects.RectangleToRectangle(playerBox, patchBox)) continue;
+
+      const wasSlipping = time < this.slipUntil;
+      this.lastSlipPatch = patch;
+      this.slipUntil = time + GAME_CONFIG.iceSlipDurationMs;
+
+      // Мягкий боковой увод: если игрок уже рулил — уводит чуть в сторону поворота, иначе в случайную сторону
+      let dir = 0;
+      if (this.isDown('left') || this.joystickInputX < -JOYSTICK_X_DEADZONE) dir = -1;
+      else if (this.isDown('right') || this.joystickInputX > JOYSTICK_X_DEADZONE) dir = 1;
+      else dir = Math.random() < 0.5 ? -1 : 1;
+
+      this.slipDriftVelocity = dir * GAME_CONFIG.iceSlipDriftSpeed;
+      raceSfx.playIceSkid();
+      if (!wasSlipping) {
+        this.showPopup(this.player.x, this.player.y - 46, '❄ ЗАНОС!', '#94e2ff');
+      }
+      break;
+    }
   }
 
   private laneCenter(lane: number): number {
@@ -2005,10 +2251,11 @@ export class GameScene extends Phaser.Scene {
   }
 
   private spawnCone(lane: number): void {
+    const coneKey = this.level.coneKeys ? Phaser.Utils.Array.GetRandom(this.level.coneKeys) : 'cone';
     // часть конусов стоит на разметке — иначе можно проехать весь уровень вдоль линии
     const lineX = Math.random() < GAME_CONFIG.lineConeChance ? this.freeLineX(lane) : undefined;
-    const x = lineX ?? this.randomXInLane(lane, this.textures.getFrame('cone').width / 2);
-    const sprite = this.add.image(x, SPAWN_Y, 'cone').setDepth(2);
+    const x = lineX ?? this.randomXInLane(lane, this.textures.getFrame(coneKey).width / 2);
+    const sprite = this.add.image(x, SPAWN_Y, coneKey).setDepth(2);
     this.obstacles.push({ sprite, speed: 0 });
   }
 
@@ -2688,6 +2935,12 @@ export class GameScene extends Phaser.Scene {
   private checkFinish(): void {
     if (!this.finishLine && this.distance >= this.level.length) {
       this.finishLine = this.add.image(this.scale.width / 2, SPAWN_Y, 'finish').setDepth(1);
+      if (this.level.finishArchKey) {
+        this.finishArch = this.add
+          .image(this.scale.width / 2, SPAWN_Y + 6, this.level.finishArchKey)
+          .setOrigin(0.5, 0.85)
+          .setDepth(4.2); // машина проезжает прямо под праздничной хвойной аркой FINISH
+      }
     }
 
     if (this.finishLine && this.finishLine.y >= this.player.y) this.finishLevel();
@@ -2766,16 +3019,36 @@ export class GameScene extends Phaser.Scene {
         .setOrigin(0.5)
         .setDepth(22)
         .setInteractive({ useHandCursor: true })
-        .on('pointerover', () => btn.setBackgroundColor('#fff08a'))
+        .on('pointerover', () => {
+          btn.setBackgroundColor('#fff08a');
+          raceSfx.playUiHover();
+        })
         .on('pointerout', () => btn.setBackgroundColor('#fee761'))
-        .on('pointerdown', () => {
-          btn.setText('ВХОД В GOOGLE...');
-          void signInWithGoogle().then((user) => {
+        .on('pointerup', () => {
+          const signInPromise = signInWithGoogle();
+          raceSfx.playUiClick();
+          btn.setText('ОТКРЫТИЕ GOOGLE...');
+          void signInPromise.then((result) => {
             if (!this.scene.isActive() || this.state !== 'finished') return;
-            if (user) {
+            if (result.user) {
+              raceSfx.playUiConfirm();
               void this.saveAndRenderOnlineFinish(levelIdx, nickname, runTime, carName, isLastLevel);
-            } else {
-              btn.setText('ВОЙТИ (GOOGLE) И ЗАПИСАТЬ РЕКОРД');
+              return;
+            }
+            btn.setText('ВОЙТИ (GOOGLE) И ЗАПИСАТЬ РЕКОРД');
+            if (!result.cancelled) {
+              this.closeAuthModal?.();
+              this.closeAuthModal = showGoogleAuthModal({
+                initialError: result.errorMessage,
+                onSuccess: () => {
+                  this.closeAuthModal = undefined;
+                  if (!this.scene.isActive() || this.state !== 'finished') return;
+                  void this.saveAndRenderOnlineFinish(levelIdx, nickname, runTime, carName, isLastLevel);
+                },
+                onClose: () => {
+                  this.closeAuthModal = undefined;
+                },
+              });
             }
           });
         });
@@ -2811,9 +3084,16 @@ export class GameScene extends Phaser.Scene {
         .setOrigin(0.5)
         .setDepth(22)
         .setInteractive({ useHandCursor: true })
-        .on('pointerover', () => btn.setBackgroundColor(hoverBg))
+        .on('pointerover', () => {
+          btn.setBackgroundColor(hoverBg);
+          raceSfx.playUiHover();
+        })
         .on('pointerout', () => btn.setBackgroundColor(baseBg))
-        .on('pointerdown', action.onClick);
+        .on('pointerdown', () => {
+          if (action.primary) raceSfx.playUiConfirm();
+          else raceSfx.playUiClick();
+          action.onClick();
+        });
       return btn;
     });
 

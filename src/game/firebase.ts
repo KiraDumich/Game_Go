@@ -97,19 +97,58 @@ export function subscribeAuthState(callback: (user: User | null) => void): () =>
   return onAuthStateChanged(auth, callback);
 }
 
-/** Вход через Google (popup) для записи рекордов в общую онлайн-таблицу. */
-export async function signInWithGoogle(): Promise<User | null> {
-  try {
-    const credential = await signInWithPopup(auth, googleProvider);
-    return credential.user;
-  } catch (error) {
-    const code = (error as { code?: string } | null)?.code;
-    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      return null;
-    }
-    console.error('Google sign-in error:', error);
-    return null;
+export type GoogleSignInResult = {
+  user: User | null;
+  cancelled?: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+};
+
+let signInInFlight: Promise<GoogleSignInResult> | null = null;
+
+function describeGoogleAuthError(code: string | undefined): string {
+  switch (code) {
+    case 'auth/popup-blocked':
+      return 'Браузер заблокировал всплывающее окно Google. Нажми кнопку ниже или разреши всплывающие окна для сайта.';
+    case 'auth/unauthorized-domain':
+      return 'Этот адрес сайта ещё не добавлен в разрешённые домены Firebase Authentication.';
+    case 'auth/operation-not-allowed':
+      return 'Вход через Google отключён в настройках Firebase проекта.';
+    case 'auth/operation-not-supported-in-this-environment':
+      return 'Этот режим браузера не поддерживает всплывающий вход. Открой игру в отдельной вкладке браузера.';
+    case 'auth/network-request-failed':
+      return 'Нет соединения с серверами Google. Проверь интернет и попробуй снова.';
+    default:
+      return code
+        ? `Не удалось открыть окно входа Google (${code}). Попробуй нажать кнопку ниже или открыть игру в новой вкладке.`
+        : 'Не удалось открыть окно входа Google. Попробуй нажать кнопку ниже или открыть игру в новой вкладке.';
   }
+}
+
+/** Вход через Google (popup) для записи рекордов в общую онлайн-таблицу. */
+export function signInWithGoogle(): Promise<GoogleSignInResult> {
+  if (signInInFlight) return signInInFlight;
+
+  const request = signInWithPopup(auth, googleProvider)
+    .then((credential): GoogleSignInResult => ({ user: credential.user }))
+    .catch((error: unknown): GoogleSignInResult => {
+      const code = (error as { code?: string } | null)?.code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return { user: null, cancelled: true, errorCode: code };
+      }
+      console.error('Google sign-in error:', error);
+      return {
+        user: null,
+        errorCode: code,
+        errorMessage: describeGoogleAuthError(code),
+      };
+    })
+    .finally(() => {
+      signInInFlight = null;
+    });
+
+  signInInFlight = request;
+  return request;
 }
 
 export async function signOutGoogle(): Promise<void> {

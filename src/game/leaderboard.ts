@@ -7,6 +7,7 @@ import {
   OperationType,
   subscribeAuthState,
 } from './firebase';
+import { LEVELS } from './levels';
 
 /**
  * Хранение ника игрока (до 10 символов) и общей онлайн-таблицы рекордов
@@ -18,7 +19,7 @@ export const MAX_NICKNAME_LENGTH = 10;
 export const TOP_RECORDS_LIMIT = 3;
 export const DEFAULT_NICKNAME = 'Гонщик';
 
-const LEVEL_COUNT = 3;
+const LEVEL_COUNT = LEVELS.length;
 const SLOT_COLLECTION = 'leaderboardSlots';
 const MAX_CAR_NAME_LENGTH = 32;
 const MIN_VALID_TIME_MS = 5000;

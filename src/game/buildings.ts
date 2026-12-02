@@ -23,8 +23,26 @@ import redUrl from '../assets/buildings/house_red.png';
 import shedUrl from '../assets/buildings/house_shed.png';
 import slateUrl from '../assets/buildings/house_slate.png';
 import woodUrl from '../assets/buildings/house_wood.png';
+import winterBusstop1Url from '../assets/buildings/winter_busstop_1.png';
+import winterBusstop2Url from '../assets/buildings/winter_busstop_2.png';
+import winterCabin1Url from '../assets/buildings/winter_cabin_1.png';
+import winterCabin2Url from '../assets/buildings/winter_cabin_2.png';
+import winterCabin3Url from '../assets/buildings/winter_cabin_3.png';
+import winterCabin4Url from '../assets/buildings/winter_cabin_4.png';
+import winterPine1Url from '../assets/buildings/winter_pine_1.png';
+import winterPine2Url from '../assets/buildings/winter_pine_2.png';
+import hnyCabin1Url from '../assets/buildings/hny_cabin_1.png';
+import hnyCabin2Url from '../assets/buildings/hny_cabin_2.png';
+import hnyCabin3Url from '../assets/buildings/hny_cabin_3.png';
+import hnyCabin4Url from '../assets/buildings/hny_cabin_4.png';
+import hnyGiftsUrl from '../assets/buildings/hny_gifts.png';
+import hnyLampUrl from '../assets/buildings/hny_lamp.png';
+import hnySnowmanUrl from '../assets/buildings/hny_snowman.png';
+import hnyStallUrl from '../assets/buildings/hny_stall.png';
+import hnyTree1Url from '../assets/buildings/hny_tree_1.png';
+import hnyTree2Url from '../assets/buildings/hny_tree_2.png';
 
-// Домики на обочине (вид сверху): AI-картинки, вырезанные и уменьшенные до пиксель-арта.
+// Домики и декорации на обочине: пиксель-арт спрайты по темам трасс.
 // Набор выбирается в levels.ts (поле buildings).
 const SPRITES = {
   village: {
@@ -56,6 +74,28 @@ const SPRITES = {
     ind_materials: indMaterialsUrl,
     ind_factory: indFactoryUrl,
     ind_toilets: indToiletsUrl,
+  },
+  winter: {
+    winter_cabin_1: winterCabin1Url,
+    winter_cabin_2: winterCabin2Url,
+    winter_cabin_3: winterCabin3Url,
+    winter_cabin_4: winterCabin4Url,
+    winter_busstop_1: winterBusstop1Url,
+    winter_busstop_2: winterBusstop2Url,
+    winter_pine_1: winterPine1Url,
+    winter_pine_2: winterPine2Url,
+  },
+  newyear: {
+    hny_tree_1: hnyTree1Url,
+    hny_tree_2: hnyTree2Url,
+    hny_stall: hnyStallUrl,
+    hny_cabin_1: hnyCabin1Url,
+    hny_cabin_2: hnyCabin2Url,
+    hny_cabin_3: hnyCabin3Url,
+    hny_cabin_4: hnyCabin4Url,
+    hny_snowman: hnySnowmanUrl,
+    hny_lamp: hnyLampUrl,
+    hny_gifts: hnyGiftsUrl,
   },
 };
 
