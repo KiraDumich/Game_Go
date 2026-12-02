@@ -151,13 +151,25 @@ export class MenuScene extends Phaser.Scene {
   private checkGasText?: Phaser.GameObjects.Text;
   private checkNitroText?: Phaser.GameObjects.Text;
 
-  // Мобильные элементы управления в мини-тренажёре (кнопка НИТРО слева + 2D-джойстик справа)
+  // Мобильные элементы управления в мини-тренажёре (кнопка НИТРО слева + 2D-джойстик с плавающим центром справа)
   private sandboxJoyPointerId: number | null = null;
+  private sandboxJoyRestX = 0;
+  private sandboxJoyRestY = 0;
+  private sandboxJoyMinX = 0;
+  private sandboxJoyMaxX = 0;
+  private sandboxJoyMinY = 0;
+  private sandboxJoyMaxY = 0;
+  private sandboxJoyOriginX = 0;
+  private sandboxJoyOriginY = 0;
   private sandboxJoyCenterX = 0;
   private sandboxJoyCenterY = 0;
-  private sandboxJoyRadius = 46;
+  private sandboxJoyRadius = 32;
+  private sandboxJoyVisualRadius = 38;
   private sandboxJoyInputX = 0;
   private sandboxJoyInputY = 0;
+  private sandboxJoyBase?: Phaser.GameObjects.Image;
+  private sandboxJoyTitle?: Phaser.GameObjects.Text;
+  private sandboxJoyArrows: Array<{ sprite: Phaser.GameObjects.Image; ox: number; oy: number }> = [];
   private sandboxJoyKnob?: Phaser.GameObjects.Image;
   private sandboxJoyShaftDots: Phaser.GameObjects.Rectangle[] = [];
 
@@ -210,6 +222,9 @@ export class MenuScene extends Phaser.Scene {
     this.sandboxJoyPointerId = null;
     this.sandboxJoyInputX = 0;
     this.sandboxJoyInputY = 0;
+    this.sandboxJoyBase = undefined;
+    this.sandboxJoyTitle = undefined;
+    this.sandboxJoyArrows = [];
     this.sandboxJoyKnob = undefined;
     this.sandboxJoyShaftDots = [];
     this.triedSteer = false;
@@ -1618,16 +1633,25 @@ export class MenuScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
 
-    // Правый 2D пиксельный мини-джойстик (масштаб 0.85 под компактную модалку)
+    // Правый 2D пиксельный мини-джойстик с плавающим центром (масштаб 0.85 под компактную модалку)
     const joyScale = 0.85;
-    this.sandboxJoyCenterX = leftEdge + innerW - 86;
-    this.sandboxJoyCenterY = cockpitCenterY;
-    this.sandboxJoyRadius = 46;
+    this.sandboxJoyRestX = leftEdge + innerW - 86;
+    this.sandboxJoyRestY = cockpitCenterY;
+    this.sandboxJoyCenterX = this.sandboxJoyRestX;
+    this.sandboxJoyCenterY = this.sandboxJoyRestY;
+    this.sandboxJoyOriginX = this.sandboxJoyRestX;
+    this.sandboxJoyOriginY = this.sandboxJoyRestY;
+    this.sandboxJoyMinX = leftEdge + nitroW + 84;
+    this.sandboxJoyMaxX = leftEdge + innerW - 76;
+    this.sandboxJoyMinY = cockpitCenterY - 26;
+    this.sandboxJoyMaxY = cockpitCenterY + 26;
+    this.sandboxJoyRadius = 32;
+    this.sandboxJoyVisualRadius = 38;
     const jx = this.sandboxJoyCenterX;
     const jy = this.sandboxJoyCenterY;
 
-    const joyBase = this.add.image(jx, jy, 'joy-base').setScale(joyScale);
-    const joyTitle = this.add
+    this.sandboxJoyBase = this.add.image(jx, jy, 'joy-base').setScale(joyScale);
+    this.sandboxJoyTitle = this.add
       .text(jx, jy - 82, 'ДЖОЙСТИК', {
         ...DISPLAY_FONT,
         fontSize: '9px',
@@ -1652,6 +1676,12 @@ export class MenuScene extends Phaser.Scene {
       .setScale(0.85)
       .setAngle(90)
       .setTint(0x64748b);
+    this.sandboxJoyArrows = [
+      { sprite: arrowUp, ox: 0, oy: -arrowOffset },
+      { sprite: arrowDown, ox: 0, oy: arrowOffset },
+      { sprite: arrowLeft, ox: -arrowOffset, oy: 0 },
+      { sprite: arrowRight, ox: arrowOffset, oy: 0 },
+    ];
 
     this.sandboxJoyShaftDots = [];
     for (let i = 0; i < 3; i++) {
@@ -1664,12 +1694,25 @@ export class MenuScene extends Phaser.Scene {
 
     this.sandboxJoyKnob = this.add.image(jx, jy, 'joy-knob-idle').setScale(joyScale);
 
+    const hitLeft = leftEdge + nitroW + 18;
+    const hitW = leftEdge + innerW - hitLeft;
     const joyHitZone = this.add
-      .rectangle(jx, jy, 174, 174, 0x000000, 0.001)
+      .rectangle(hitLeft + hitW / 2, cockpitCenterY, hitW, 184, 0x000000, 0.001)
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        if (this.sandboxJoyPointerId !== null) return;
         this.sandboxJoyPointerId = pointer.id;
-        this.updateSandboxJoystick(pointer.x, pointer.y);
+        this.sandboxJoyOriginX = pointer.x;
+        this.sandboxJoyOriginY = pointer.y;
+        this.setSandboxJoystickAnchor(
+          Phaser.Math.Clamp(pointer.x, this.sandboxJoyMinX, this.sandboxJoyMaxX),
+          Phaser.Math.Clamp(pointer.y, this.sandboxJoyMinY, this.sandboxJoyMaxY),
+        );
+        this.sandboxJoyInputX = 0;
+        this.sandboxJoyInputY = 0;
+        this.sandboxJoyKnob
+          ?.setTexture('joy-knob-active')
+          .setPosition(this.sandboxJoyCenterX, this.sandboxJoyCenterY);
       });
 
     const playLevel1 = this.makeButton(
@@ -1690,8 +1733,8 @@ export class MenuScene extends Phaser.Scene {
       nitroBolt,
       nitroLabel,
       nitroSub,
-      joyBase,
-      joyTitle,
+      this.sandboxJoyBase,
+      this.sandboxJoyTitle,
       arrowUp,
       arrowDown,
       arrowLeft,
@@ -1814,17 +1857,28 @@ export class MenuScene extends Phaser.Scene {
     this.input.on('pointerupoutside', endPointer);
   }
 
+  private setSandboxJoystickAnchor(cx: number, cy: number): void {
+    this.sandboxJoyCenterX = cx;
+    this.sandboxJoyCenterY = cy;
+    this.sandboxJoyBase?.setPosition(cx, cy);
+    this.sandboxJoyTitle?.setPosition(cx, cy - 82);
+    for (const arrow of this.sandboxJoyArrows) {
+      arrow.sprite.setPosition(cx + arrow.ox, cy + arrow.oy);
+    }
+  }
+
   private releaseSandboxJoystick(): void {
     this.sandboxJoyPointerId = null;
     this.sandboxJoyInputX = 0;
     this.sandboxJoyInputY = 0;
+    this.setSandboxJoystickAnchor(this.sandboxJoyRestX, this.sandboxJoyRestY);
     this.sandboxJoyKnob?.setTexture('joy-knob-idle').setPosition(this.sandboxJoyCenterX, this.sandboxJoyCenterY);
     for (const dot of this.sandboxJoyShaftDots) dot.setVisible(false);
   }
 
   private updateSandboxJoystick(pointerX: number, pointerY: number): void {
-    let dx = pointerX - this.sandboxJoyCenterX;
-    let dy = pointerY - this.sandboxJoyCenterY;
+    let dx = pointerX - this.sandboxJoyOriginX;
+    let dy = pointerY - this.sandboxJoyOriginY;
     const dist = Math.hypot(dx, dy);
     if (dist > this.sandboxJoyRadius) {
       const scale = this.sandboxJoyRadius / dist;
@@ -1835,22 +1889,25 @@ export class MenuScene extends Phaser.Scene {
     this.sandboxJoyInputX = dx / this.sandboxJoyRadius;
     this.sandboxJoyInputY = -dy / this.sandboxJoyRadius;
 
-    if (Math.abs(this.sandboxJoyInputX) > 0.14) this.triedSteer = true;
-    if (this.sandboxJoyInputY > 0.18) this.triedGas = true;
+    if (Math.abs(this.sandboxJoyInputX) > 0.08) this.triedSteer = true;
+    if (this.sandboxJoyInputY > 0.12) this.triedGas = true;
+
+    const visX = this.sandboxJoyInputX * this.sandboxJoyVisualRadius;
+    const visY = -this.sandboxJoyInputY * this.sandboxJoyVisualRadius;
 
     this.sandboxJoyKnob
       ?.setTexture('joy-knob-active')
-      .setPosition(this.sandboxJoyCenterX + dx, this.sandboxJoyCenterY + dy);
+      .setPosition(this.sandboxJoyCenterX + visX, this.sandboxJoyCenterY + visY);
 
     const shaftColor =
-      this.sandboxJoyInputY < -0.14 ? 0xff4d5a : this.sandboxJoyInputY > 0.14 ? 0x63c74d : 0xfee761;
-    const visible = dist > 6;
+      this.sandboxJoyInputY < -0.08 ? 0xff4d5a : this.sandboxJoyInputY > 0.08 ? 0x63c74d : 0xfee761;
+    const visible = dist > 4;
     for (let i = 0; i < this.sandboxJoyShaftDots.length; i++) {
       const dot = this.sandboxJoyShaftDots[i]!;
       dot.setVisible(visible);
       if (visible) {
         const t = (i + 1) / (this.sandboxJoyShaftDots.length + 1);
-        dot.setPosition(this.sandboxJoyCenterX + dx * t, this.sandboxJoyCenterY + dy * t).setFillStyle(shaftColor);
+        dot.setPosition(this.sandboxJoyCenterX + visX * t, this.sandboxJoyCenterY + visY * t).setFillStyle(shaftColor);
       }
     }
   }
@@ -1885,8 +1942,8 @@ export class MenuScene extends Phaser.Scene {
   private updateSandbox(time: number, seconds: number): void {
     if (!this.sandboxRoad || !this.sandboxCar || !this.sandboxSpeedText || !this.sandboxNitroText) return;
 
-    const up = this.cursors.up.isDown || this.wasd.up.isDown || this.sandboxJoyInputY > 0.14;
-    const down = this.cursors.down.isDown || this.wasd.down.isDown || this.sandboxJoyInputY < -0.14;
+    const up = this.cursors.up.isDown || this.wasd.up.isDown || this.sandboxJoyInputY > 0.08;
+    const down = this.cursors.down.isDown || this.wasd.down.isDown || this.sandboxJoyInputY < -0.08;
     const left = this.cursors.left.isDown || this.wasd.left.isDown;
     const right = this.cursors.right.isDown || this.wasd.right.isDown;
 
@@ -1927,17 +1984,17 @@ export class MenuScene extends Phaser.Scene {
     if (dx !== 0) {
       this.sandboxCar.x = Phaser.Math.Clamp(this.sandboxCar.x + dx * SANDBOX_STEER_SPEED * seconds, minX, maxX);
       this.sandboxCar.angle = dx * 10;
-    } else if (Math.abs(this.sandboxJoyInputX) > 0.08) {
-      const steerAxis =
-        Math.sign(this.sandboxJoyInputX) * ((Math.abs(this.sandboxJoyInputX) - 0.08) / (1 - 0.08));
+    } else if (Math.abs(this.sandboxJoyInputX) > 0.03) {
+      const normalized = (Math.abs(this.sandboxJoyInputX) - 0.03) / (1 - 0.03);
+      const steerAxis = Math.sign(this.sandboxJoyInputX) * Math.pow(normalized, 0.72);
       this.sandboxCar.x = Phaser.Math.Clamp(
-        this.sandboxCar.x + steerAxis * SANDBOX_STEER_SPEED * 1.15 * seconds,
+        this.sandboxCar.x + steerAxis * SANDBOX_STEER_SPEED * 1.55 * seconds,
         minX,
         maxX,
       );
-      this.sandboxCar.angle = Phaser.Math.Linear(this.sandboxCar.angle, steerAxis * 10, Math.min(1, seconds * 16));
+      this.sandboxCar.angle = Phaser.Math.Linear(this.sandboxCar.angle, steerAxis * 10, Math.min(1, seconds * 24));
     } else {
-      this.sandboxCar.angle = Phaser.Math.Linear(this.sandboxCar.angle, 0, Math.min(1, seconds * 12));
+      this.sandboxCar.angle = Phaser.Math.Linear(this.sandboxCar.angle, 0, Math.min(1, seconds * 16));
     }
     this.sandboxShadow?.setPosition(this.sandboxCar.x + 4, this.sandboxCar.y + 5).setAngle(this.sandboxCar.angle);
 
