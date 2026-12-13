@@ -41,18 +41,15 @@ const PLAYER_Y_PORTRAIT_RATIO = 0.33; // доля высоты от низа э�
 const PLAYER_Y_PORTRAIT_MIN = 296;
 const PLAYER_Y_PORTRAIT_MAX = 390;
 const STEER_TILT_DEG = 10; // наклон машины при повороте
-const JOYSTICK_BASE_SIZE = 176; // размер пиксельной базы 2D-джойстика (44 × 4px)
-const JOYSTICK_RADIUS = 34; // короткий рабочий радиус: 100% отклик уже при компактном сдвиге пальца, px
-const JOYSTICK_VISUAL_RADIUS = 44; // визуальный ход ручки внутри пиксельной чаши, px
-const JOYSTICK_ARROW_OFFSET = 60; // отступ пиксельных стрелок направлений от центра базы, px
-const JOYSTICK_X_DEADZONE = 0.03; // минимальная мёртвая зона по X — почти мгновенная реакция на поворот
-const JOYSTICK_Y_DEADZONE = 0.08; // мёртвая зона по Y между газом, накатом и тормозом
-const JOYSTICK_FULL_THROTTLE_Y = 0.45; // полный газ уже на 45% хода вверх (включая диагонали вперёд-вбок)
-const JOYSTICK_STEER_EXPONENT = 0.72; // ускоренная кривая руления: быстрый отклик при малом сдвиге пальца
-const JOYSTICK_STEER_MULTIPLIER = 1.55; // высокая скорость перестроения по траектории джойстика
-const JOYSTICK_SHAFT_DOTS = 4; // число пиксельных точек-индикаторов траектории от центра к ручке
-const MOBILE_NITRO_BTN_WIDTH = 144;
-const MOBILE_NITRO_BTN_HEIGHT = 136;
+const MOBILE_LEFT_BTN_WIDTH = 182; // ширина левых пиксельных кнопок (ГАЗ и НИТРО)
+const MOBILE_GAS_BTN_HEIGHT = 114; // высота крупной кнопки ▲ ГАЗ
+const MOBILE_NITRO_BTN_HEIGHT = 84; // высота крупной кнопки ⚡ НИТРО над газом
+const MOBILE_LEFT_BTN_GAP = 14; // зазор между ⚡ НИТРО и ▲ ГАЗ
+const MOBILE_ARROW_BTN_WIDTH = 128; // ширина каждой большой стрелки ◄ / ► справа
+const MOBILE_ARROW_BTN_HEIGHT = 114; // высота стрелок (на одной линии с ▲ ГАЗ)
+const MOBILE_ARROW_BTN_GAP = 10; // зазор между стрелками ◄ и ►
+const MOBILE_BTN_PRESS_OFFSET_Y = 3; // пиксельный «ход нажатия» кнопки вниз
+const MOBILE_STEER_MULTIPLIER = 1.12; // отзывчивая скорость перестроения кнопками ◄ / ► на телефоне
 
 // --- Препятствия ---
 const SPAWN_Y = -80;
@@ -217,30 +214,36 @@ export class GameScene extends Phaser.Scene {
   private helpOverlay!: Phaser.GameObjects.Container;
   private tutorialPanel?: Phaser.GameObjects.Container;
 
-  // Мобильный режим и органы управления (левая рука: кнопка ⚡ НИТРО; правая рука: 2D пиксельный джойстик с плавающим центром)
+  // Мобильный режим и крупные пиксельные кнопки (слева: ⚡ НИТРО + ▲ ГАЗ; справа: стрелки ◄ и ►)
   private isMobileUi = false;
   private isPortrait = false;
-  private joystickPointerId: number | null = null;
-  private joystickRestX = 0;
-  private joystickRestY = 0;
-  private joystickMinX = 0;
-  private joystickMaxX = 0;
-  private joystickMinY = 0;
-  private joystickMaxY = 0;
-  private joystickOriginX = 0; // фактическая точка касания пальца (центр отсчёта сдвига без скачка у края экрана)
-  private joystickOriginY = 0;
-  private joystickCenterX = 0; // визуальный центр базы джойстика (плавает под палец в пределах правой зоны)
-  private joystickCenterY = 0;
-  private joystickInputX = 0; // -1 (влево) .. +1 (вправо)
-  private joystickInputY = 0; // +1 (вперёд/газ) .. -1 (назад/тормоз)
-  private joystickBase?: Phaser.GameObjects.Image;
-  private joystickLabel?: Phaser.GameObjects.Text;
-  private joystickKnob?: Phaser.GameObjects.Image;
-  private joystickShaftDots: Phaser.GameObjects.Rectangle[] = [];
-  private joystickArrowUp?: Phaser.GameObjects.Image;
-  private joystickArrowDown?: Phaser.GameObjects.Image;
-  private joystickArrowLeft?: Phaser.GameObjects.Image;
-  private joystickArrowRight?: Phaser.GameObjects.Image;
+  private mobileGasPointers = new Set<number>();
+  private mobileSteerPointers = new Map<number, -1 | 1>();
+  private mobileSteerDir: -1 | 0 | 1 = 0;
+  private mobileSteerSplitX = 0;
+  private mobileGasBtn?: {
+    face: Phaser.GameObjects.Container;
+    bg: Phaser.GameObjects.Rectangle;
+    bevel: Phaser.GameObjects.Rectangle;
+    ledge: Phaser.GameObjects.Rectangle;
+    icon: Phaser.GameObjects.Image;
+    label: Phaser.GameObjects.Text;
+    restY: number;
+  };
+  private mobileArrowBtns: Partial<
+    Record<
+      'left' | 'right',
+      {
+        face: Phaser.GameObjects.Container;
+        bg: Phaser.GameObjects.Rectangle;
+        bevel: Phaser.GameObjects.Rectangle;
+        ledge: Phaser.GameObjects.Rectangle;
+        icon: Phaser.GameObjects.Image;
+        label: Phaser.GameObjects.Text;
+        restY: number;
+      }
+    >
+  > = {};
 
   private state: RaceState = 'countdown';
   private raceStartAt = 0;
@@ -332,17 +335,12 @@ export class GameScene extends Phaser.Scene {
     this.resultButtons = [];
     this.isMobileUi = isMobileScene(this);
     this.isPortrait = isPortraitScene(this);
-    this.joystickPointerId = null;
-    this.joystickInputX = 0;
-    this.joystickInputY = 0;
-    this.joystickBase = undefined;
-    this.joystickLabel = undefined;
-    this.joystickKnob = undefined;
-    this.joystickShaftDots = [];
-    this.joystickArrowUp = undefined;
-    this.joystickArrowDown = undefined;
-    this.joystickArrowLeft = undefined;
-    this.joystickArrowRight = undefined;
+    this.mobileGasPointers.clear();
+    this.mobileSteerPointers.clear();
+    this.mobileSteerDir = 0;
+    this.mobileSteerSplitX = 0;
+    this.mobileGasBtn = undefined;
+    this.mobileArrowBtns = {};
 
     raceSfx.stopAllLoops();
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -893,164 +891,200 @@ export class GameScene extends Phaser.Scene {
   }
 
   /**
-   * Мобильное управление в пиксельном стиле игры:
-   * — левая рука: крупная пиксельная аркадная кнопка ⚡ НИТРО;
-   * — правая рука: 2D пиксельный джойстик с плавающим центром под палец и быстрым откликом на короткий сдвиг.
+   * Мобильное управление в пиксельном аркадном стиле игры:
+   * — левая рука: большая кнопка ▲ ГАЗ внизу и кнопка ⚡ НИТРО прямо над ней;
+   * — правая рука: две большие стрелки ◄ и ► рядом (работают и по тапу, и скольжением большого пальца).
    */
   private createMobileControls(): void {
     const { width, height } = this.scale;
-    const sidePad = this.isPortrait ? 16 : 20;
-    const bottomLift = this.isPortrait ? Phaser.Math.Clamp(Math.round(height * 0.085), 58, 98) : 34;
+    const sidePad = this.isPortrait ? 14 : 20;
+    const bottomLift = this.isPortrait ? Phaser.Math.Clamp(Math.round(height * 0.065), 44, 78) : 28;
+    const bottomEdge = height - bottomLift;
 
-    const joySize = JOYSTICK_BASE_SIZE;
-    const halfBase = joySize / 2;
-    this.joystickRestX = width - sidePad - halfBase;
-    this.joystickRestY = height - bottomLift - halfBase;
-    this.joystickCenterX = this.joystickRestX;
-    this.joystickCenterY = this.joystickRestY;
-    this.joystickOriginX = this.joystickRestX;
-    this.joystickOriginY = this.joystickRestY;
-
-    // 1. Левая рука — крупная пиксельная кнопка ⚡ НИТРО на одной высоте с джойстиком
-    const nitroW = MOBILE_NITRO_BTN_WIDTH;
+    // 1. Левая сторона: ▲ ГАЗ внизу + ⚡ НИТРО сверху
+    const leftW = MOBILE_LEFT_BTN_WIDTH;
+    const gasH = MOBILE_GAS_BTN_HEIGHT;
     const nitroH = MOBILE_NITRO_BTN_HEIGHT;
-    const nitroCx = sidePad + nitroW / 2;
-    this.createMobileNitroButton(nitroCx, this.joystickRestY, nitroW, nitroH);
+    const leftCx = sidePad + leftW / 2;
+    const gasCy = bottomEdge - gasH / 2;
+    const nitroCy = bottomEdge - gasH - MOBILE_LEFT_BTN_GAP - nitroH / 2;
 
-    // Безопасные границы плавающего центра (не перекрывает НИТРО и не обрезается краями экрана)
-    const nitroRightEdge = sidePad + nitroW + 14;
-    this.joystickMinX = Math.max(nitroRightEdge + halfBase, Math.round(width * 0.48));
-    this.joystickMaxX = width - halfBase - 6;
-    this.joystickMinY = Math.max(220, Math.round(height * 0.44));
-    this.joystickMaxY = height - halfBase - 12;
+    this.createMobileNitroButton(leftCx, nitroCy, leftW, nitroH);
+    this.createMobileGasButton(leftCx, gasCy, leftW, gasH);
 
-    const jx = this.joystickCenterX;
-    const jy = this.joystickCenterY;
+    // 2. Правая сторона: две большие стрелки ◄ и ► на одном уровне с ▲ ГАЗ
+    const arrowW = MOBILE_ARROW_BTN_WIDTH;
+    const arrowH = MOBILE_ARROW_BTN_HEIGHT;
+    const arrowGap = MOBILE_ARROW_BTN_GAP;
+    const steerCy = gasCy;
+    const rightBtnCx = width - sidePad - arrowW / 2;
+    const leftBtnCx = rightBtnCx - arrowW - arrowGap;
+    this.mobileSteerSplitX = (leftBtnCx + rightBtnCx) / 2;
 
-    // 2. Правая рука — 2D пиксельный джойстик с плавающим центром
-    this.joystickBase = this.add.image(jx, jy, 'joy-base').setDepth(14);
-    this.joystickLabel = this.add
-      .text(jx, jy - halfBase - 12, 'ДЖОЙСТИК', {
-        ...DISPLAY_FONT,
-        fontSize: '9px',
-        color: '#cbd5e1',
-        stroke: '#0b0e19',
-        strokeThickness: 4,
-      })
-      .setOrigin(0.5)
-      .setDepth(15);
+    this.mobileArrowBtns.left = this.createMobileArrowButton(leftBtnCx, steerCy, arrowW, arrowH, 'left');
+    this.mobileArrowBtns.right = this.createMobileArrowButton(rightBtnCx, steerCy, arrowW, arrowH, 'right');
 
-    this.joystickArrowUp = this.add
-      .image(jx, jy - JOYSTICK_ARROW_OFFSET, 'joy-chevron')
-      .setDepth(14.8)
-      .setTint(0x2e5e44);
-    this.joystickArrowDown = this.add
-      .image(jx, jy + JOYSTICK_ARROW_OFFSET, 'joy-chevron')
-      .setAngle(180)
-      .setDepth(14.8)
-      .setTint(0x5e2b36);
-    this.joystickArrowLeft = this.add
-      .image(jx - JOYSTICK_ARROW_OFFSET, jy, 'joy-chevron')
-      .setAngle(-90)
-      .setDepth(14.8)
-      .setTint(0x334766);
-    this.joystickArrowRight = this.add
-      .image(jx + JOYSTICK_ARROW_OFFSET, jy, 'joy-chevron')
-      .setAngle(90)
-      .setDepth(14.8)
-      .setTint(0x334766);
-
-    // Пиксельная линия траектории (4 квадрата от центра чаши к ручке джойстика)
-    this.joystickShaftDots = [];
-    for (let i = 0; i < JOYSTICK_SHAFT_DOTS; i++) {
-      const size = i === JOYSTICK_SHAFT_DOTS - 1 ? 10 : 8;
-      const dot = this.add
-        .rectangle(jx, jy, size, size, 0x63c74d, 0.95)
-        .setStrokeStyle(2, 0x0b0e19)
-        .setDepth(15.2)
-        .setVisible(false);
-      this.joystickShaftDots.push(dot);
-    }
-
-    this.joystickKnob = this.add.image(jx, jy, 'joy-knob-idle').setDepth(16);
-
-    // Большая правая сенсорная область: в какую точку палец лёг — туда сразу переносится центр джойстика
-    const zoneTop = Math.round(height * 0.36);
-    const zoneLeft = nitroRightEdge;
+    // Общая широкая сенсорная зона под стрелки справа: можно нажимать или плавно перекатывать палец между ◄ и ►
+    const zoneLeft = Math.max(sidePad + leftW + 16, leftBtnCx - arrowW / 2 - 14);
+    const zoneTop = steerCy - arrowH / 2 - 22;
     const zoneW = width - zoneLeft;
     const zoneH = height - zoneTop;
     this.add
       .rectangle(zoneLeft + zoneW / 2, zoneTop + zoneH / 2, zoneW, zoneH, 0x000000, 0.001)
-      .setDepth(13.8)
+      .setDepth(16.5)
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
         if (this.state !== 'racing' && this.state !== 'countdown') return;
-        if (this.joystickPointerId !== null) return;
-        this.joystickPointerId = pointer.id;
-        this.joystickOriginX = pointer.x;
-        this.joystickOriginY = pointer.y;
-        this.setJoystickAnchor(
-          Phaser.Math.Clamp(pointer.x, this.joystickMinX, this.joystickMaxX),
-          Phaser.Math.Clamp(pointer.y, this.joystickMinY, this.joystickMaxY),
-        );
-        this.joystickInputX = 0;
-        this.joystickInputY = 0;
-        this.refreshJoystickVisual();
+        const dir: -1 | 1 = pointer.x < this.mobileSteerSplitX ? -1 : 1;
+        this.mobileSteerPointers.set(pointer.id, dir);
+        this.syncMobileSteerState();
       });
+
+    this.refreshMobileButtonsVisual();
   }
 
-  /** Пиксельная аркадная кнопка ⚡ НИТРО под левый большой палец (в одном стиле с джойстиком). */
-  private createMobileNitroButton(centerX: number, centerY: number, w: number, h: number): void {
-    const padX = 12;
-    this.nitroBarWidth = w - padX * 2;
-    this.nitroBarHeight = 14;
+  /** Крупная пиксельная аркадная кнопка ▲ ГАЗ под левый большой палец. */
+  private createMobileGasButton(centerX: number, centerY: number, w: number, h: number): void {
+    const outerOutline = this.add.rectangle(centerX, centerY + 2, w + 8, h + 12, 0x090d18, 0.96).setDepth(14.5);
+    const ledge = this.add.rectangle(centerX, centerY + h / 2, w, 8, 0x0d261b, 0.98).setDepth(14.7);
 
-    const outerOutline = this.add.rectangle(0, 0, w + 8, h + 8, 0x090d18, 0.96);
-    this.nitroCardBg = this.add
-      .rectangle(0, 0, w, h, 0x0f1424, 0.92)
-      .setStrokeStyle(3, 0x38bdf8, 0.95)
-      .setInteractive({ useHandCursor: true })
-      .on('pointerdown', () => {
-        if (this.state === 'racing') this.tryActivateNitro(this.time.now);
-      });
-    this.nitroAccentBar = this.add.rectangle(0, -h / 2 + 4, w - 4, 6, 0x38bdf8);
-
-    // 4 пиксельные заклёпки по углам (как у базы джойстика)
-    const rivetOffsets: Array<[number, number]> = [
-      [-w / 2 + 10, -h / 2 + 14],
-      [w / 2 - 10, -h / 2 + 14],
-      [-w / 2 + 10, h / 2 - 10],
-      [w / 2 - 10, h / 2 - 10],
-    ];
-    const rivets = rivetOffsets.map(([rx, ry]) =>
-      this.add.rectangle(rx, ry, 4, 4, 0x64748b, 0.9).setStrokeStyle(1, 0x090d18),
-    );
-
-    const bolt = this.add.image(0, -30, 'nitro-bolt').setScale(1.15);
-    const title = this.add
-      .text(0, 6, 'НИТРО', {
+    const bg = this.add.rectangle(0, 0, w, h, 0x183d2c, 0.95).setStrokeStyle(3, 0x63c74d, 0.98);
+    const bevel = this.add.rectangle(0, -h / 2 + 4, w - 4, 6, 0x63c74d);
+    const rivets = this.createPixelButtonRivets(w, h, 0x4b8f67);
+    const icon = this.add.image(0, -18, 'joy-chevron').setScale(1.75).setTint(0x9be58b);
+    const label = this.add
+      .text(0, 24, 'ГАЗ', {
         ...DISPLAY_FONT,
-        fontSize: '13px',
+        fontSize: '18px',
         color: '#ffffff',
         stroke: '#090d18',
         strokeThickness: 4,
       })
       .setOrigin(0.5);
 
+    const face = this.add
+      .container(centerX, centerY, [bg, bevel, ...rivets, icon, label])
+      .setDepth(15.2);
+
+    this.mobileGasBtn = { face, bg, bevel, ledge, icon, label, restY: centerY };
+
+    // Чуть расширенная зона касания вокруг кнопки ГАЗ, чтобы палец не промахивался
+    const hitLeft = Math.max(0, centerX - w / 2 - 14);
+    const hitRight = centerX + w / 2 + 12;
+    const hitTop = centerY - h / 2 - 6;
+    const hitBottom = this.scale.height;
+    this.add
+      .rectangle(
+        (hitLeft + hitRight) / 2,
+        (hitTop + hitBottom) / 2,
+        hitRight - hitLeft,
+        hitBottom - hitTop,
+        0x000000,
+        0.001,
+      )
+      .setDepth(16.5)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', (pointer: Phaser.Input.Pointer) => {
+        if (this.state !== 'racing' && this.state !== 'countdown') return;
+        this.mobileGasPointers.add(pointer.id);
+        this.refreshMobileButtonsVisual();
+      });
+
+    void outerOutline;
+  }
+
+  /** Крупная пиксельная кнопка-стрелка ◄ или ► под правый большой палец. */
+  private createMobileArrowButton(
+    centerX: number,
+    centerY: number,
+    w: number,
+    h: number,
+    dir: 'left' | 'right',
+  ) {
+    this.add.rectangle(centerX, centerY + 2, w + 8, h + 12, 0x090d18, 0.96).setDepth(14.5);
+    const ledge = this.add.rectangle(centerX, centerY + h / 2, w, 8, 0x0b1224, 0.98).setDepth(14.7);
+
+    const bg = this.add.rectangle(0, 0, w, h, 0x16213b, 0.95).setStrokeStyle(3, 0x5272a8, 0.98);
+    const bevel = this.add.rectangle(0, -h / 2 + 4, w - 4, 6, 0x5272a8);
+    const rivets = this.createPixelButtonRivets(w, h, 0x64748b);
+    const icon = this.add
+      .image(0, -10, 'joy-chevron')
+      .setScale(2.3)
+      .setAngle(dir === 'left' ? -90 : 90)
+      .setTint(0xdbeafe);
+    const label = this.add
+      .text(0, 34, dir === 'left' ? 'ВЛЕВО' : 'ВПРАВО', {
+        ...DISPLAY_FONT,
+        fontSize: '10px',
+        color: '#94a3b8',
+        stroke: '#090d18',
+        strokeThickness: 4,
+      })
+      .setOrigin(0.5);
+
+    const face = this.add
+      .container(centerX, centerY, [bg, bevel, ...rivets, icon, label])
+      .setDepth(15.2);
+
+    return { face, bg, bevel, ledge, icon, label, restY: centerY };
+  }
+
+  /** 4 пиксельные заклёпки по углам аркадной кнопки. */
+  private createPixelButtonRivets(w: number, h: number, color: number): Phaser.GameObjects.Rectangle[] {
+    const offsets: Array<[number, number]> = [
+      [-w / 2 + 10, -h / 2 + 14],
+      [w / 2 - 10, -h / 2 + 14],
+      [-w / 2 + 10, h / 2 - 10],
+      [w / 2 - 10, h / 2 - 10],
+    ];
+    return offsets.map(([rx, ry]) =>
+      this.add.rectangle(rx, ry, 4, 4, color, 0.9).setStrokeStyle(1, 0x090d18),
+    );
+  }
+
+  /** Пиксельная аркадная кнопка ⚡ НИТРО над кнопкой ▲ ГАЗ (под левый большой палец). */
+  private createMobileNitroButton(centerX: number, centerY: number, w: number, h: number): void {
+    const padX = 14;
+    this.nitroBarWidth = w - padX * 2;
+    this.nitroBarHeight = 14;
+
+    const outerOutline = this.add.rectangle(0, 2, w + 8, h + 10, 0x090d18, 0.96);
+    const bottomLedge = this.add.rectangle(0, h / 2, w, 6, 0x0b2236, 0.98);
+    this.nitroCardBg = this.add
+      .rectangle(0, 0, w, h, 0x0f192d, 0.95)
+      .setStrokeStyle(3, 0x38bdf8, 0.95)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', () => {
+        if (this.state === 'racing') this.tryActivateNitro(this.time.now);
+      });
+    this.nitroAccentBar = this.add.rectangle(0, -h / 2 + 4, w - 4, 6, 0x38bdf8);
+    const rivets = this.createPixelButtonRivets(w, h, 0x64748b);
+
+    const bolt = this.add.image(-w / 2 + 34, -10, 'nitro-bolt').setScale(0.95);
+    const title = this.add
+      .text(-w / 2 + 60, -18, 'НИТРО', {
+        ...DISPLAY_FONT,
+        fontSize: '13px',
+        color: '#ffffff',
+        stroke: '#090d18',
+        strokeThickness: 4,
+      })
+      .setOrigin(0, 0.5);
+
     this.nitroText = this.add
-      .text(0, 27, 'ЖМИ!', {
+      .text(-w / 2 + 60, 2, 'ЖМИ!', {
         ...DISPLAY_FONT,
         fontSize: '10px',
         color: '#7dd3fc',
       })
-      .setOrigin(0.5);
+      .setOrigin(0, 0.5);
 
     // Скрытые служебные элементы, чтобы updateHud() работал одинаково для ПК и телефона
     this.nitroSpaceBg = this.add.rectangle(0, 0, 1, 1, 0x38bdf8).setVisible(false);
     this.nitroSpaceLabel = this.add.text(0, 0, '', { ...DISPLAY_FONT, fontSize: '8px' }).setVisible(false);
     this.nitroPctText = this.add.text(0, 0, '100%', { ...UI_FONT, fontSize: '10px' }).setVisible(false);
 
-    const barY = h / 2 - 20;
+    const barY = h / 2 - 17;
     const barTrack = this.add
       .rectangle(0, barY, this.nitroBarWidth, this.nitroBarHeight, 0x172036)
       .setStrokeStyle(2, 0x3b4a6e);
@@ -1073,6 +1107,7 @@ export class GameScene extends Phaser.Scene {
     this.nitroCard = this.add
       .container(centerX, centerY, [
         outerOutline,
+        bottomLedge,
         this.nitroCardBg,
         this.nitroAccentBar,
         ...rivets,
@@ -1086,82 +1121,55 @@ export class GameScene extends Phaser.Scene {
         this.nitroBarFill,
         ...ticks,
       ])
-      .setDepth(15);
+      .setDepth(15.2);
   }
 
-  /** Переносит базу и стрелки плавающего джойстика в точку (cx, cy). */
-  private setJoystickAnchor(cx: number, cy: number): void {
-    this.joystickCenterX = cx;
-    this.joystickCenterY = cy;
-    this.joystickBase?.setPosition(cx, cy);
-    this.joystickLabel?.setPosition(cx, cy - JOYSTICK_BASE_SIZE / 2 - 12);
-    this.joystickArrowUp?.setPosition(cx, cy - JOYSTICK_ARROW_OFFSET);
-    this.joystickArrowDown?.setPosition(cx, cy + JOYSTICK_ARROW_OFFSET);
-    this.joystickArrowLeft?.setPosition(cx - JOYSTICK_ARROW_OFFSET, cy);
-    this.joystickArrowRight?.setPosition(cx + JOYSTICK_ARROW_OFFSET, cy);
-  }
-
-  private releaseJoystick(): void {
-    this.joystickPointerId = null;
-    this.joystickInputX = 0;
-    this.joystickInputY = 0;
-    this.setJoystickAnchor(this.joystickRestX, this.joystickRestY);
-    this.refreshJoystickVisual();
+  private syncMobileSteerState(): void {
+    let dir: -1 | 0 | 1 = 0;
+    // Последнее активное касание определяет направление — удобно при быстрых переключениях ◄ ↔ ►
+    for (const value of this.mobileSteerPointers.values()) {
+      dir = value;
+    }
+    this.mobileSteerDir = dir;
+    this.refreshMobileButtonsVisual();
   }
 
   private resetMobileInputs(): void {
-    this.releaseJoystick();
+    this.mobileGasPointers.clear();
+    this.mobileSteerPointers.clear();
+    this.mobileSteerDir = 0;
+    this.refreshMobileButtonsVisual();
   }
 
-  private updateJoystickFromPointer(pointerX: number, pointerY: number): void {
-    let dx = pointerX - this.joystickOriginX;
-    let dy = pointerY - this.joystickOriginY;
-    const dist = Math.hypot(dx, dy);
-    if (dist > JOYSTICK_RADIUS) {
-      const scale = JOYSTICK_RADIUS / dist;
-      dx *= scale;
-      dy *= scale;
+  private refreshMobileButtonsVisual(): void {
+    const gasActive = this.mobileGasPointers.size > 0;
+    if (this.mobileGasBtn) {
+      const b = this.mobileGasBtn;
+      b.face.setY(b.restY + (gasActive ? MOBILE_BTN_PRESS_OFFSET_Y : 0));
+      b.ledge.setVisible(!gasActive);
+      b.bg
+        .setFillStyle(gasActive ? 0x2a6f4c : 0x183d2c, 0.97)
+        .setStrokeStyle(3, gasActive ? 0xa7f3d0 : 0x63c74d, 1);
+      b.bevel.setFillStyle(gasActive ? 0xa7f3d0 : 0x63c74d);
+      b.icon.setTint(gasActive ? 0xffffff : 0x9be58b);
+      b.label.setColor(gasActive ? '#fee761' : '#ffffff');
     }
 
-    this.joystickInputX = dx / JOYSTICK_RADIUS;
-    this.joystickInputY = -dy / JOYSTICK_RADIUS; // вверх = положительный газ, вниз = тормоз
-    this.refreshJoystickVisual();
-  }
+    const applyArrow = (key: 'left' | 'right', active: boolean) => {
+      const b = this.mobileArrowBtns[key];
+      if (!b) return;
+      b.face.setY(b.restY + (active ? MOBILE_BTN_PRESS_OFFSET_Y : 0));
+      b.ledge.setVisible(!active);
+      b.bg
+        .setFillStyle(active ? 0x2d4170 : 0x16213b, 0.97)
+        .setStrokeStyle(3, active ? 0xfee761 : 0x5272a8, 1);
+      b.bevel.setFillStyle(active ? 0xfee761 : 0x5272a8);
+      b.icon.setTint(active ? 0xfee761 : 0xdbeafe);
+      b.label.setColor(active ? '#fee761' : '#94a3b8');
+    };
 
-  private refreshJoystickVisual(): void {
-    if (!this.joystickKnob) return;
-    const isActive = this.joystickPointerId !== null;
-    const offsetX = this.joystickInputX * JOYSTICK_VISUAL_RADIUS;
-    const offsetY = -this.joystickInputY * JOYSTICK_VISUAL_RADIUS;
-    const knobX = this.joystickCenterX + offsetX;
-    const knobY = this.joystickCenterY + offsetY;
-
-    this.joystickKnob
-      .setTexture(isActive ? 'joy-knob-active' : 'joy-knob-idle')
-      .setPosition(knobX, knobY)
-      .setScale(isActive ? 1.05 : 1);
-
-    const magnitude = Math.hypot(this.joystickInputX, this.joystickInputY);
-    const isForward = isActive && this.joystickInputY > JOYSTICK_Y_DEADZONE;
-    const isBraking = isActive && this.joystickInputY < -JOYSTICK_Y_DEADZONE;
-    const isLeft = isActive && this.joystickInputX < -JOYSTICK_X_DEADZONE;
-    const isRight = isActive && this.joystickInputX > JOYSTICK_X_DEADZONE;
-
-    const shaftColor = isBraking ? 0xff4d5a : isForward ? 0x63c74d : 0xfee761;
-    for (let i = 0; i < this.joystickShaftDots.length; i++) {
-      const dot = this.joystickShaftDots[i]!;
-      const visible = isActive && magnitude > 0.08;
-      dot.setVisible(visible);
-      if (visible) {
-        const t = (i + 1) / (this.joystickShaftDots.length + 1);
-        dot.setPosition(this.joystickCenterX + offsetX * t, this.joystickCenterY + offsetY * t).setFillStyle(shaftColor);
-      }
-    }
-
-    this.joystickArrowUp?.setTint(isForward ? 0x63c74d : 0x2e5e44);
-    this.joystickArrowDown?.setTint(isBraking ? 0xff4d5a : 0x5e2b36);
-    this.joystickArrowLeft?.setTint(isLeft ? 0xfee761 : 0x334766);
-    this.joystickArrowRight?.setTint(isRight ? 0xfee761 : 0x334766);
+    applyArrow('left', this.mobileSteerDir === -1);
+    applyArrow('right', this.mobileSteerDir === 1);
   }
 
   /** Выделенный крупный индикатор НИТРО — сразу видно готовность, на мобильном это большая кнопка. */
@@ -1438,8 +1446,8 @@ export class GameScene extends Phaser.Scene {
     const items: Phaser.GameObjects.GameObject[] = [shade, card, accent, title];
 
     const bindings: Array<[string, string, boolean]> = [
-      ['ЛЕВАЯ РУКА', 'Кнопка ⚡ НИТРО — быстрый рывок', true],
-      ['ПРАВАЯ РУКА', '2D-джойстик: вверх газ, вбок траектория, вниз тормоз', true],
+      ['ЛЕВАЯ РУКА', 'Кнопки ▲ ГАЗ и ⚡ НИТРО (отпусти газ — плавный накат)', true],
+      ['ПРАВАЯ РУКА', 'Большие стрелки ◄ и ► — перестроение по полосам', true],
       ['↑ / W', 'Газ — разгон машины (до 180 км/ч)', false],
       ['↓ / S', 'Тормоз — снижение скорости', false],
       ['← → / A D', 'Руль — перестроение по полосам', false],
@@ -1547,15 +1555,25 @@ export class GameScene extends Phaser.Scene {
     this.createTouchInput();
   }
 
-  /** Глобальное отслеживание мультитача: движение правого 2D-джойстика и отпускание пальца. */
+  /** Глобальное отслеживание мультитача: удержание ▲ ГАЗ и плавное переключение стрелок ◄ / ►. */
   private createTouchInput(): void {
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
-      if (pointer.id !== this.joystickPointerId || !pointer.isDown) return;
-      this.updateJoystickFromPointer(pointer.x, pointer.y);
+      if (!pointer.isDown || !this.mobileSteerPointers.has(pointer.id)) return;
+      const nextDir: -1 | 1 = pointer.x < this.mobileSteerSplitX ? -1 : 1;
+      if (this.mobileSteerPointers.get(pointer.id) !== nextDir) {
+        this.mobileSteerPointers.set(pointer.id, nextDir);
+        this.syncMobileSteerState();
+      }
     });
 
     const releasePointer = (pointer: Phaser.Input.Pointer) => {
-      if (pointer.id === this.joystickPointerId) this.releaseJoystick();
+      let changed = false;
+      if (this.mobileGasPointers.delete(pointer.id)) changed = true;
+      if (this.mobileSteerPointers.delete(pointer.id)) {
+        this.syncMobileSteerState();
+        changed = false;
+      }
+      if (changed) this.refreshMobileButtonsVisual();
     };
     this.input.on('pointerup', releasePointer);
     this.input.on('pointerupoutside', releasePointer);
@@ -1782,22 +1800,8 @@ export class GameScene extends Phaser.Scene {
       this.tryActivateNitro(time);
     }
 
-    const keyGas = this.isDown('up');
-    const keyBrake = this.isDown('down');
-    const joyThrottle =
-      this.joystickInputY > JOYSTICK_Y_DEADZONE
-        ? Phaser.Math.Clamp(
-            (this.joystickInputY - JOYSTICK_Y_DEADZONE) / (JOYSTICK_FULL_THROTTLE_Y - JOYSTICK_Y_DEADZONE),
-            0,
-            1,
-          )
-        : 0;
-    const joyBrake =
-      this.joystickInputY < -JOYSTICK_Y_DEADZONE
-        ? Phaser.Math.Clamp((-this.joystickInputY - JOYSTICK_Y_DEADZONE) / (1 - JOYSTICK_Y_DEADZONE), 0, 1)
-        : 0;
-
-    const isBrake = keyBrake || joyBrake > 0;
+    const isGas = this.isDown('up') || this.mobileGasPointers.size > 0;
+    const isBrake = this.isDown('down');
     const hasNitro = time < this.nitroUntil;
     const maxSpeed = hasNitro
       ? Math.min(this.rules.maxSpeed * GAME_CONFIG.nitroSpeedBonus, MAX_NITRO_SPEED_PX)
@@ -1806,19 +1810,9 @@ export class GameScene extends Phaser.Scene {
     if (hasNitro) {
       this.speed += GAME_CONFIG.nitroAcceleration * seconds;
     } else if (isBrake) {
-      const brakeFactor = keyBrake ? 1 : joyBrake;
-      this.speed -= GAME_CONFIG.brake * brakeFactor * seconds;
-    } else if (keyGas || joyThrottle > 0) {
-      const throttle = keyGas ? 1 : joyThrottle;
-      const targetSpeed = maxSpeed * (0.65 + 0.35 * throttle);
-      if (this.speed <= targetSpeed) {
-        this.speed = Math.min(
-          targetSpeed,
-          this.speed + GAME_CONFIG.acceleration * this.rules.accelerationFactor * (0.75 + 0.25 * throttle) * seconds,
-        );
-      } else {
-        this.speed = Math.max(targetSpeed, this.speed - GAME_CONFIG.coastSlowdown * seconds);
-      }
+      this.speed -= GAME_CONFIG.brake * seconds;
+    } else if (isGas) {
+      this.speed = Math.min(maxSpeed, this.speed + GAME_CONFIG.acceleration * this.rules.accelerationFactor * seconds);
     } else {
       this.speed -= GAME_CONFIG.coastSlowdown * seconds;
     }
@@ -1837,20 +1831,12 @@ export class GameScene extends Phaser.Scene {
     if (this.isDown('left')) keyDx -= 1;
     if (this.isDown('right')) keyDx += 1;
 
-    let desiredVx = 0;
-    let steerAxis = 0;
-    if (keyDx !== 0) {
-      steerAxis = keyDx;
-      desiredVx = keyDx * GAME_CONFIG.steerSpeed;
-    } else {
-      const absX = Math.abs(this.joystickInputX);
-      if (absX > JOYSTICK_X_DEADZONE) {
-        const normalized = (absX - JOYSTICK_X_DEADZONE) / (1 - JOYSTICK_X_DEADZONE);
-        const curved = Math.pow(normalized, JOYSTICK_STEER_EXPONENT);
-        steerAxis = Math.sign(this.joystickInputX) * curved;
-        desiredVx = steerAxis * GAME_CONFIG.steerSpeed * JOYSTICK_STEER_MULTIPLIER;
-      }
-    }
+    const mobileDx = keyDx === 0 ? this.mobileSteerDir : 0;
+    const dx = keyDx !== 0 ? keyDx : mobileDx;
+    const desiredVx =
+      keyDx !== 0
+        ? keyDx * GAME_CONFIG.steerSpeed
+        : mobileDx * GAME_CONFIG.steerSpeed * MOBILE_STEER_MULTIPLIER;
 
     // Мягкий занос на льду и снегу (Уровень 4): лёгкая инерция руля и плавно затухающий увод в сторону на ~1 с
     if (time < this.slipUntil) {
@@ -1879,16 +1865,9 @@ export class GameScene extends Phaser.Scene {
 
     this.lateralVelocity = desiredVx;
 
-    if (keyDx !== 0) {
+    if (dx !== 0) {
       this.player.x = this.clampCarX(this.player.x + desiredVx * seconds);
-      this.player.angle = keyDx * STEER_TILT_DEG;
-      return;
-    }
-
-    if (steerAxis !== 0) {
-      this.player.x = this.clampCarX(this.player.x + desiredVx * seconds);
-      const targetAngle = steerAxis * STEER_TILT_DEG;
-      this.player.angle = Phaser.Math.Linear(this.player.angle, targetAngle, Math.min(1, seconds * 24));
+      this.player.angle = Phaser.Math.Linear(this.player.angle, dx * STEER_TILT_DEG, Math.min(1, seconds * 22));
       return;
     }
 
@@ -1933,7 +1912,7 @@ export class GameScene extends Phaser.Scene {
     this.positionPlayerHeadlights(this.player.angle, beamScaleY);
 
     const rearOffset = this.player.displayHeight * 0.48;
-    const isBraking = (this.isDown('down') || this.joystickInputY < -JOYSTICK_Y_DEADZONE) && this.speed > 40;
+    const isBraking = this.isDown('down') && this.speed > 40;
     this.playerBrakeGlow
       .setPosition(this.player.x - sin * rearOffset, this.player.y + cos * rearOffset)
       .setAngle(this.player.angle)
@@ -2202,8 +2181,8 @@ export class GameScene extends Phaser.Scene {
 
       // Мягкий боковой увод: если игрок уже рулил — уводит чуть в сторону поворота, иначе в случайную сторону
       let dir = 0;
-      if (this.isDown('left') || this.joystickInputX < -JOYSTICK_X_DEADZONE) dir = -1;
-      else if (this.isDown('right') || this.joystickInputX > JOYSTICK_X_DEADZONE) dir = 1;
+      if (this.isDown('left') || this.mobileSteerDir < 0) dir = -1;
+      else if (this.isDown('right') || this.mobileSteerDir > 0) dir = 1;
       else dir = Math.random() < 0.5 ? -1 : 1;
 
       this.slipDriftVelocity = dir * GAME_CONFIG.iceSlipDriftSpeed;
@@ -3025,8 +3004,29 @@ export class GameScene extends Phaser.Scene {
         })
         .on('pointerout', () => btn.setBackgroundColor('#fee761'))
         .on('pointerup', () => {
-          const signInPromise = signInWithGoogle();
+          const openModal = (initialError?: string) => {
+            this.closeAuthModal?.();
+            this.closeAuthModal = showGoogleAuthModal({
+              initialError,
+              onSuccess: () => {
+                this.closeAuthModal = undefined;
+                if (!this.scene.isActive() || this.state !== 'finished') return;
+                void this.saveAndRenderOnlineFinish(levelIdx, nickname, runTime, carName, isLastLevel);
+              },
+              onClose: () => {
+                this.closeAuthModal = undefined;
+              },
+            });
+          };
+
           raceSfx.playUiClick();
+          // На мобильном браузере canvas touchend часто блокирует popup — сразу открываем нативное DOM-окно
+          if (this.isMobileUi) {
+            openModal();
+            return;
+          }
+
+          const signInPromise = signInWithGoogle();
           btn.setText('ОТКРЫТИЕ GOOGLE...');
           void signInPromise.then((result) => {
             if (!this.scene.isActive() || this.state !== 'finished') return;
@@ -3037,18 +3037,7 @@ export class GameScene extends Phaser.Scene {
             }
             btn.setText('ВОЙТИ (GOOGLE) И ЗАПИСАТЬ РЕКОРД');
             if (!result.cancelled) {
-              this.closeAuthModal?.();
-              this.closeAuthModal = showGoogleAuthModal({
-                initialError: result.errorMessage,
-                onSuccess: () => {
-                  this.closeAuthModal = undefined;
-                  if (!this.scene.isActive() || this.state !== 'finished') return;
-                  void this.saveAndRenderOnlineFinish(levelIdx, nickname, runTime, carName, isLastLevel);
-                },
-                onClose: () => {
-                  this.closeAuthModal = undefined;
-                },
-              });
+              openModal(result.errorMessage);
             }
           });
         });

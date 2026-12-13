@@ -1,12 +1,24 @@
 import Phaser from 'phaser';
+import corollaSelectUrl from '../assets/cars/car_corolla_select.png';
+import corollaTopUrl from '../assets/cars/car_corolla_top.png';
 import honoSelectUrl from '../assets/cars/car_hono_select.png';
 import honoTopUrl from '../assets/cars/car_hono_top.png';
 import kazeSelectUrl from '../assets/cars/car_kaze_select.png';
 import kazeTopUrl from '../assets/cars/car_kaze_top.png';
+import ktmSelectUrl from '../assets/cars/car_ktm_select.png';
+import ktmTopUrl from '../assets/cars/car_ktm_top.png';
 import kuroSelectUrl from '../assets/cars/car_kuro_select.png';
 import kuroTopUrl from '../assets/cars/car_kuro_top.png';
+import nxSelectUrl from '../assets/cars/car_nx_select.png';
+import nxTopUrl from '../assets/cars/car_nx_top.png';
+import pinktankSelectUrl from '../assets/cars/car_pinktank_select.png';
+import pinktankTopUrl from '../assets/cars/car_pinktank_top.png';
 import raijinSelectUrl from '../assets/cars/car_raijin_select.png';
 import raijinTopUrl from '../assets/cars/car_raijin_top.png';
+import rxSelectUrl from '../assets/cars/car_rx_select.png';
+import rxTopUrl from '../assets/cars/car_rx_top.png';
+import silviaSelectUrl from '../assets/cars/car_silvia_select.png';
+import silviaTopUrl from '../assets/cars/car_silvia_top.png';
 import { carTextureKey } from './pixelArt';
 
 export type CarInfo = {
@@ -19,6 +31,7 @@ export type CarInfo = {
   topScale: number; // во сколько раз увеличить спрайт в гонке
   selectKey?: string; // вид 3/4 для гаража
   selectUrl?: string;
+  selectScale?: number; // множитель к базовому масштабу 3/4-превью (1 для 64px спрайтов)
 };
 
 export const CARS: CarInfo[] = [
@@ -73,6 +86,78 @@ export const CARS: CarInfo[] = [
     topScale: 2.5, // ~18×36 → ~45×90, примерно как машины соперников (50×80)
     selectKey: 'car-hono-select',
     selectUrl: honoSelectUrl,
+  },
+  {
+    id: 'lexus-nx',
+    name: 'Lexus NX',
+    description: 'Белый городской кроссовер\nс дерзкой решёткой',
+    price: 0,
+    topKey: 'car-nx-top',
+    topUrl: nxTopUrl,
+    topScale: 1, // 46×90 в 1:1 пиксельном масштабе
+    selectKey: 'car-nx-select',
+    selectUrl: nxSelectUrl,
+    selectScale: 0.24,
+  },
+  {
+    id: 'corolla',
+    name: 'Toyota Corolla',
+    description: 'Классический белый седан\nна каждый день',
+    price: 0,
+    topKey: 'car-corolla-top',
+    topUrl: corollaTopUrl,
+    topScale: 1, // 43×88
+    selectKey: 'car-corolla-select',
+    selectUrl: corollaSelectUrl,
+    selectScale: 0.24,
+  },
+  {
+    id: 'pink-tank',
+    name: 'Pink Tank',
+    description: 'Розовый боевой танк\nдля королевы трассы',
+    price: 0,
+    topKey: 'car-pinktank-top',
+    topUrl: pinktankTopUrl,
+    topScale: 1, // 48×102 (с пушкой)
+    selectKey: 'car-pinktank-select',
+    selectUrl: pinktankSelectUrl,
+    selectScale: 0.23,
+  },
+  {
+    id: 'silvia-s15',
+    name: 'Silvia S15',
+    description: 'Синее дрифт-купе\nс задним спойлером',
+    price: 0,
+    topKey: 'car-silvia-top',
+    topUrl: silviaTopUrl,
+    topScale: 1, // 45×90
+    selectKey: 'car-silvia-select',
+    selectUrl: silviaSelectUrl,
+    selectScale: 0.24,
+  },
+  {
+    id: 'ktm-cross',
+    name: 'KTM Cross',
+    description: 'Оранжевый кроссовый байк\nна зубастых шинах',
+    price: 0,
+    topKey: 'car-ktm-top',
+    topUrl: ktmTopUrl,
+    topScale: 1, // 40×84
+    selectKey: 'car-ktm-select',
+    selectUrl: ktmSelectUrl,
+    selectScale: 0.24,
+  },
+  {
+    id: 'lexus-rx',
+    name: 'Lexus RX',
+    description: 'Серебристый кроссовер\nс плавным ходом',
+    price: 0,
+    topKey: 'car-rx-top',
+    topUrl: rxTopUrl,
+    topScale: 1, // 45×90
+    selectKey: 'car-rx-select',
+    selectUrl: rxSelectUrl,
+    selectScale: 0.24,
   },
 ];
 

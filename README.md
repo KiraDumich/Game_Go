@@ -67,6 +67,9 @@ npm run dev
 - [Журнал исправлений и фич (README)](docs/README.md)
 - [Схема архитектуры](docs/ARCHITECTURE.md)
 - [Практика 2 — три ответа](docs/PRACTICE_2_ANSWERS.md)
+- [Заметки по плейтестам и UX (ДЗ №3)](docs/PLAYTEST_NOTES.md)
+- [Совместимость и производительность (ДЗ №4)](docs/PERFORMANCE_NOTES.md)
+- [План телеметрии и аналитики (ДЗ №5)](docs/ANALYTICS_PLAN.md)
 
 ---
 

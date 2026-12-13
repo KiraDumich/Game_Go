@@ -155,6 +155,10 @@ canvas {
   justify-content: center;
 }
 
+.auth-actions-stack {
+  flex-direction: column;
+}
+
 .nick-btn {
   flex: 1;
   padding: 12px 18px;

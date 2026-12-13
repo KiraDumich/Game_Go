@@ -1,9 +1,11 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -16,6 +18,9 @@ export const auth = getAuth(app);
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Если popup закрылся быстрее 1.2 с, скорее всего его заблокировал браузер/iframe, а не сам игрок
+const FAST_POPUP_CLOSE_MS = 1200;
 
 export enum OperationType {
   CREATE = 'create',
@@ -85,6 +90,24 @@ async function testConnection(): Promise<void> {
 
 void testConnection();
 
+let lastRedirectAuthError: string | undefined;
+
+export function isRunningInIframe(): boolean {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+export function getLastRedirectAuthError(): string | undefined {
+  return lastRedirectAuthError;
+}
+
+export function clearLastRedirectAuthError(): void {
+  lastRedirectAuthError = undefined;
+}
+
 export function getCurrentUser(): User | null {
   return auth.currentUser;
 }
@@ -107,35 +130,61 @@ export type GoogleSignInResult = {
 let signInInFlight: Promise<GoogleSignInResult> | null = null;
 
 function describeGoogleAuthError(code: string | undefined): string {
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
   switch (code) {
     case 'auth/popup-blocked':
-      return 'Браузер заблокировал всплывающее окно Google. Нажми кнопку ниже или разреши всплывающие окна для сайта.';
+      return 'Браузер заблокировал всплывающее окно Google. Разреши всплывающие окна или нажми кнопку входа в этой вкладке.';
     case 'auth/unauthorized-domain':
-      return 'Этот адрес сайта ещё не добавлен в разрешённые домены Firebase Authentication.';
+      return host
+        ? `Домен «${host}» не добавлен в разрешённые домены Firebase Authentication (Firebase Console → Authentication → Settings → Authorized domains).`
+        : 'Этот адрес сайта ещё не добавлен в разрешённые домены Firebase Authentication.';
     case 'auth/operation-not-allowed':
       return 'Вход через Google отключён в настройках Firebase проекта.';
     case 'auth/operation-not-supported-in-this-environment':
-      return 'Этот режим браузера не поддерживает всплывающий вход. Открой игру в отдельной вкладке браузера.';
+      return 'Этот браузер не поддерживает всплывающий вход. Попробуй войти в этой вкладке или открой игру в обычном браузере.';
     case 'auth/network-request-failed':
       return 'Нет соединения с серверами Google. Проверь интернет и попробуй снова.';
+    case 'auth/popup-closed-by-user':
+      return isRunningInIframe()
+        ? 'Окно Google сразу закрылось — встроенный просмотр или браузер заблокировал popup. Открой игру в отдельной вкладке или разреши всплывающие окна.'
+        : 'Окно Google сразу закрылось. Попробуй «ВОЙТИ В ЭТОЙ ВКЛАДКЕ» ниже или разреши всплывающие окна.';
     default:
       return code
-        ? `Не удалось открыть окно входа Google (${code}). Попробуй нажать кнопку ниже или открыть игру в новой вкладке.`
-        : 'Не удалось открыть окно входа Google. Попробуй нажать кнопку ниже или открыть игру в новой вкладке.';
+        ? `Не удалось выполнить вход через Google (${code}). Попробуй снова или используй вход в этой вкладке.`
+        : 'Не удалось открыть окно входа Google. Попробуй снова или открой игру в отдельной вкладке.';
   }
 }
+
+// Завершаем редиректный вход, если пользователь вернулся со страницы Google в обычном браузере
+void getRedirectResult(auth).catch((error: unknown) => {
+  const code = (error as { code?: string } | null)?.code;
+  if (code) {
+    console.error('Google redirect sign-in error:', error);
+    lastRedirectAuthError = describeGoogleAuthError(code);
+  }
+});
 
 /** Вход через Google (popup) для записи рекордов в общую онлайн-таблицу. */
 export function signInWithGoogle(): Promise<GoogleSignInResult> {
   if (signInInFlight) return signInInFlight;
 
+  const startedAt = Date.now();
   const request = signInWithPopup(auth, googleProvider)
-    .then((credential): GoogleSignInResult => ({ user: credential.user }))
+    .then((credential): GoogleSignInResult => {
+      clearLastRedirectAuthError();
+      return { user: credential.user };
+    })
     .catch((error: unknown): GoogleSignInResult => {
       const code = (error as { code?: string } | null)?.code;
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      const elapsedMs = Date.now() - startedAt;
+
+      if (code === 'auth/cancelled-popup-request') {
         return { user: null, cancelled: true, errorCode: code };
       }
+      if (code === 'auth/popup-closed-by-user' && elapsedMs >= FAST_POPUP_CLOSE_MS) {
+        return { user: null, cancelled: true, errorCode: code };
+      }
+
       console.error('Google sign-in error:', error);
       return {
         user: null,
@@ -149,6 +198,33 @@ export function signInWithGoogle(): Promise<GoogleSignInResult> {
 
   signInInFlight = request;
   return request;
+}
+
+/**
+ * Резервный вход через редирект в текущей вкладке — используется только вне iframe,
+ * когда мобильный браузер или блокировщик полностью запрещает всплывающие окна.
+ */
+export async function signInWithGoogleRedirect(): Promise<GoogleSignInResult> {
+  if (isRunningInIframe()) {
+    return {
+      user: null,
+      errorCode: 'auth/operation-not-supported-in-this-environment',
+      errorMessage: 'Вход в этой вкладке недоступен во встроенном окне. Открой игру в отдельной вкладке браузера.',
+    };
+  }
+  try {
+    clearLastRedirectAuthError();
+    await signInWithRedirect(auth, googleProvider);
+    return { user: null };
+  } catch (error: unknown) {
+    const code = (error as { code?: string } | null)?.code;
+    console.error('Google redirect start error:', error);
+    return {
+      user: null,
+      errorCode: code,
+      errorMessage: describeGoogleAuthError(code),
+    };
+  }
 }
 
 export async function signOutGoogle(): Promise<void> {

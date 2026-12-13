@@ -105,15 +105,18 @@ export class ShopScene extends Phaser.Scene {
     this.cards = CARS.map((car, index) => this.createCard(car, index));
     this.createArrows();
 
-    if (this.isPortrait) {
-      this.counterText = this.add
-        .text(width / 2, this.cardCenterY + this.cardHeight / 2 + 28, '', {
+    this.counterText = this.add
+      .text(
+        width / 2,
+        this.isPortrait ? this.cardCenterY + this.cardHeight / 2 + 28 : this.cardCenterY + this.cardHeight / 2 + 22,
+        '',
+        {
           ...DISPLAY_FONT,
-          fontSize: '14px',
+          fontSize: this.isPortrait ? '14px' : '12px',
           color: '#94e2ff',
-        })
-        .setOrigin(0.5);
-    }
+        },
+      )
+      .setOrigin(0.5);
 
     this.createStartButton(width / 2, height - (this.isPortrait ? 82 : 60));
     const footerHint = isMobile
@@ -158,7 +161,7 @@ export class ShopScene extends Phaser.Scene {
     const floorShadow = this.add.ellipse(0, showcaseCenterY + showcaseH * 0.22, w * 0.48, 34, 0x070911, 0.55);
 
     const preview = car.selectKey
-      ? this.add.image(0, showcaseCenterY + 2, car.selectKey).setScale(previewScale)
+      ? this.add.image(0, showcaseCenterY + 2, car.selectKey).setScale(previewScale * (car.selectScale ?? 1))
       : this.add.image(0, showcaseCenterY + 2, car.topKey).setScale(CLASSIC_PREVIEW_SCALE * (this.isPortrait ? 1.2 : 1));
 
     const textStartY = top + showcaseH + 34;
@@ -247,6 +250,7 @@ export class ShopScene extends Phaser.Scene {
 
     this.arrowLeft.setVisible(offset > 0);
     this.arrowRight.setVisible(offset < maxOffset);
+    this.counterText?.setText(`${this.selectedIndex + 1} / ${CARS.length}`);
   }
 
   private createMenuButton(x: number, y: number): void {
