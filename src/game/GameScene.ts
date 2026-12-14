@@ -3,8 +3,6 @@ import { getDeviceType, track, type ObstacleAnalyticsKind } from '../analytics';
 import { loadBuildingAssets, pickBuildingKey, type BuildingSet } from './buildings';
 import { findCar, loadCarAssets, loadSelectedCarId } from './cars';
 import { DISPLAY_FONT, UI_FONT, UI_FONT_REGULAR } from './fonts';
-import { showGoogleAuthModal } from './authModal';
-import { signInWithGoogle } from './firebase';
 import { loadRoadDecalAssets, pickRoadDecalKey, pickWinterSlipKey } from './roadDecals';
 import { GAME_CONFIG } from './gameConfig';
 import {
@@ -16,7 +14,16 @@ import {
   submitOnlineLevelResult,
   type RecordResult,
 } from './leaderboard';
-import { LEVELS, MAX_NITRO_SPEED_PX, MAX_PLAYER_SPEED_PX, PHASE_2_ROAD_TINT, withPhase2, type LevelConfig } from './levels';
+import {
+  isLevelUnlocked,
+  LEVELS,
+  MAX_NITRO_SPEED_PX,
+  MAX_PLAYER_SPEED_PX,
+  PHASE_2_ROAD_TINT,
+  unlockNextLevel,
+  withPhase2,
+  type LevelConfig,
+} from './levels';
 import { isMobileScene, isPortraitScene } from './mobileControls';
 import {
   TRAFFIC_COLORS,
@@ -145,8 +152,11 @@ export class GameScene extends Phaser.Scene {
   private levelIndex = 0;
   private totalTime = 0;
   private selectedCarId = '';
+  private carSpeedBonusKmh = 0;
+  private carSpeedBonusPx = 0;
   private lastHitObstacle: ObstacleAnalyticsKind = 'cone';
   private levelBestTime?: number;
+  private newlyUnlockedLevelIndex: number | null = null;
   private seenTutorials = new Set<number>(); // подсказка уровня показывается один раз за сессию
 
   private road!: Phaser.GameObjects.TileSprite;
@@ -206,8 +216,6 @@ export class GameScene extends Phaser.Scene {
   private progressFill!: Phaser.GameObjects.Rectangle;
   private progressMarker!: Phaser.GameObjects.Rectangle;
   private centerText!: Phaser.GameObjects.Text;
-  private finishActionBtn?: Phaser.GameObjects.Text;
-  private closeAuthModal?: () => void;
   private resultButtons: Phaser.GameObjects.GameObject[] = [];
   private phaseBanner!: Phaser.GameObjects.Text;
   private pauseOverlay!: Phaser.GameObjects.Container;
@@ -287,11 +295,13 @@ export class GameScene extends Phaser.Scene {
 
   create(data: Partial<RunData>): void {
     // create() вызывается и при scene.restart(), поэтому сбрасываем состояние здесь
-    this.levelIndex = data.levelIndex ?? 0;
+    const requestedIndex = data.levelIndex ?? 0;
+    this.levelIndex = isLevelUnlocked(requestedIndex) ? requestedIndex : 0;
     this.totalTime = data.totalTime ?? 0;
     this.level = LEVELS[this.levelIndex] ?? LEVELS[0]!;
     this.rules = this.level;
     this.levelBestTime = getLevelBestTime(this.levelIndex);
+    this.newlyUnlockedLevelIndex = null;
     this.phase = 1; // каждый уровень начинается с фазы 1, с середины трассы — фаза 2
     this.lastHitObstacle = 'cone';
     this.obstacles = [];
@@ -329,9 +339,6 @@ export class GameScene extends Phaser.Scene {
     this.lateralVelocity = 0;
     this.lastSlipPatch = undefined;
     this.tutorialPanel = undefined;
-    this.finishActionBtn = undefined;
-    this.closeAuthModal?.();
-    this.closeAuthModal = undefined;
     this.resultButtons = [];
     this.isMobileUi = isMobileScene(this);
     this.isPortrait = isPortraitScene(this);
@@ -345,8 +352,6 @@ export class GameScene extends Phaser.Scene {
     raceSfx.stopAllLoops();
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       raceSfx.stopAllLoops();
-      this.closeAuthModal?.();
-      this.closeAuthModal = undefined;
     });
 
     this.createTextures();
@@ -446,6 +451,8 @@ export class GameScene extends Phaser.Scene {
     // машина, выбранная в гараже (ShopScene) или сохранённая в браузере
     const car = findCar((this.registry.get('carId') as string | undefined) ?? loadSelectedCarId());
     this.selectedCarId = car.id;
+    this.carSpeedBonusKmh = car.speedBonusKmh ?? 0;
+    this.carSpeedBonusPx = this.carSpeedBonusKmh / GAME_CONFIG.speedToKmh;
     const startX = this.laneCenter(1);
     const portraitFromBottom = Phaser.Math.Clamp(
       Math.round(height * PLAYER_Y_PORTRAIT_RATIO),
@@ -455,7 +462,7 @@ export class GameScene extends Phaser.Scene {
     const startY = this.isPortrait ? height - portraitFromBottom : height - PLAYER_Y_FROM_BOTTOM;
 
     this.playerShadow = this.add
-      .image(startX + SHADOW_OFFSET_X, startY + SHADOW_OFFSET_Y, 'car-shadow')
+      .image(startX + SHADOW_OFFSET_X, startY + SHADOW_OFFSET_Y, car.shadowKey ?? 'car-shadow')
       .setDepth(2.6);
 
     this.playerLightLeft = this.add
@@ -1803,9 +1810,11 @@ export class GameScene extends Phaser.Scene {
     const isGas = this.isDown('up') || this.mobileGasPointers.size > 0;
     const isBrake = this.isDown('down');
     const hasNitro = time < this.nitroUntil;
+    const baseMaxSpeed = Math.min(this.rules.maxSpeed, MAX_PLAYER_SPEED_PX) + this.carSpeedBonusPx;
+    const nitroCapPx = MAX_NITRO_SPEED_PX + this.carSpeedBonusPx;
     const maxSpeed = hasNitro
-      ? Math.min(this.rules.maxSpeed * GAME_CONFIG.nitroSpeedBonus, MAX_NITRO_SPEED_PX)
-      : Math.min(this.rules.maxSpeed, MAX_PLAYER_SPEED_PX);
+      ? Math.min(baseMaxSpeed * GAME_CONFIG.nitroSpeedBonus, nitroCapPx)
+      : baseMaxSpeed;
 
     if (hasNitro) {
       this.speed += GAME_CONFIG.nitroAcceleration * seconds;
@@ -1817,9 +1826,9 @@ export class GameScene extends Phaser.Scene {
       this.speed -= GAME_CONFIG.coastSlowdown * seconds;
     }
 
-    // после нитро скорость плавно возвращается к обычному пределу (до 180 км/ч)
+    // после нитро скорость плавно возвращается к обычному пределу машины на трассе
     if (this.speed > maxSpeed) this.speed = Math.max(maxSpeed, this.speed - GAME_CONFIG.brake * seconds);
-    this.speed = Phaser.Math.Clamp(this.speed, 0, MAX_NITRO_SPEED_PX);
+    this.speed = Phaser.Math.Clamp(this.speed, 0, nitroCapPx);
 
     const isBrakingAudio = !hasNitro && isBrake && this.speed > BRAKE_SOUND_MIN_SPEED;
     const speedRatio = Phaser.Math.Clamp(this.speed / MAX_PLAYER_SPEED_PX, 0, 1);
@@ -2937,6 +2946,7 @@ export class GameScene extends Phaser.Scene {
     const nickname = (this.registry.get('nickname') as string | undefined) ?? loadNickname() ?? DEFAULT_NICKNAME;
     const runTime = this.raceTime;
     const levelIdx = this.levelIndex;
+    this.newlyUnlockedLevelIndex = unlockNextLevel(levelIdx);
     this.totalTime += runTime;
     const isLastLevel = levelIdx >= LEVELS.length - 1;
     track('level_finish', {
@@ -2965,18 +2975,14 @@ export class GameScene extends Phaser.Scene {
     if (!this.scene.isActive() || this.state !== 'finished') return;
 
     this.levelBestTime = saved.bestTimeMs;
-    this.finishActionBtn?.destroy();
-    this.finishActionBtn = undefined;
 
     let recordLine: string;
     if (saved.status === 'saved' && saved.rank === 1) {
       recordLine = `НОВЫЙ ОНЛАЙН-РЕКОРД! 1 место (${nickname})`;
     } else if (saved.status === 'saved' && saved.rank !== null) {
       recordLine = `ОНЛАЙН ТОП-3: ${saved.rank} место (${nickname})`;
-    } else if (saved.status === 'auth-required' && saved.rank !== null) {
-      recordLine = `Время на ${saved.rank} место онлайн Топ-3!\nВойди через Google, чтобы записать рекорд`;
-    } else if (saved.status === 'auth-required') {
-      recordLine = `Онлайн-рекорд: ${formatTime(saved.bestTimeMs)} (войди в Google для записи)`;
+    } else if (saved.status === 'auth-disabled') {
+      recordLine = `Онлайн-запись ждёт включения Anonymous Auth в Firebase`;
     } else if (saved.status === 'error') {
       recordLine = `Нет связи с онлайн-таблицей · Рекорд: ${formatTime(saved.bestTimeMs)}`;
     } else {
@@ -2984,66 +2990,6 @@ export class GameScene extends Phaser.Scene {
     }
 
     this.renderFinishCard(runTime, isLastLevel, recordLine, saved.entries);
-
-    if (saved.status === 'auth-required' && saved.rank !== null) {
-      const btnY = Math.min(this.scale.height - 34, this.centerText.getBottomCenter().y + 84);
-      const btn = this.add
-        .text(this.scale.width / 2, btnY, 'ВОЙТИ (GOOGLE) И ЗАПИСАТЬ РЕКОРД', {
-          ...DISPLAY_FONT,
-          fontSize: '12px',
-          color: '#121524',
-          backgroundColor: '#fee761',
-          padding: { x: 18, y: 11 },
-        })
-        .setOrigin(0.5)
-        .setDepth(22)
-        .setInteractive({ useHandCursor: true })
-        .on('pointerover', () => {
-          btn.setBackgroundColor('#fff08a');
-          raceSfx.playUiHover();
-        })
-        .on('pointerout', () => btn.setBackgroundColor('#fee761'))
-        .on('pointerup', () => {
-          const openModal = (initialError?: string) => {
-            this.closeAuthModal?.();
-            this.closeAuthModal = showGoogleAuthModal({
-              initialError,
-              onSuccess: () => {
-                this.closeAuthModal = undefined;
-                if (!this.scene.isActive() || this.state !== 'finished') return;
-                void this.saveAndRenderOnlineFinish(levelIdx, nickname, runTime, carName, isLastLevel);
-              },
-              onClose: () => {
-                this.closeAuthModal = undefined;
-              },
-            });
-          };
-
-          raceSfx.playUiClick();
-          // На мобильном браузере canvas touchend часто блокирует popup — сразу открываем нативное DOM-окно
-          if (this.isMobileUi) {
-            openModal();
-            return;
-          }
-
-          const signInPromise = signInWithGoogle();
-          btn.setText('ОТКРЫТИЕ GOOGLE...');
-          void signInPromise.then((result) => {
-            if (!this.scene.isActive() || this.state !== 'finished') return;
-            if (result.user) {
-              raceSfx.playUiConfirm();
-              void this.saveAndRenderOnlineFinish(levelIdx, nickname, runTime, carName, isLastLevel);
-              return;
-            }
-            btn.setText('ВОЙТИ (GOOGLE) И ЗАПИСАТЬ РЕКОРД');
-            if (!result.cancelled) {
-              openModal(result.errorMessage);
-            }
-          });
-        });
-      this.finishActionBtn = btn;
-    }
-
     this.updateHud(this.time.now);
   }
 
@@ -3108,14 +3054,17 @@ export class GameScene extends Phaser.Scene {
 
     this.centerText.setY(this.scale.height / 2 - (this.isPortrait ? 90 : 74));
 
+    const unlockBanner =
+      this.newlyUnlockedLevelIndex !== null ? `\n🔓 Открыт Уровень ${this.newlyUnlockedLevelIndex + 1}!` : '';
+
     if (isLastLevel) {
       this.centerText.setText(
-        `ПОБЕДА!\n\nВремя уровня: ${formatTime(runTime)}\n${recordLine}\n` +
+        `ПОБЕДА!\n\nВремя уровня: ${formatTime(runTime)}\n${recordLine}${unlockBanner}\n` +
           `Общее время: ${formatTime(this.totalTime)}\n\nОнлайн Топ-3 уровня:\n${top3Lines}`,
       );
     } else {
       this.centerText.setText(
-        `ФИНИШ!\n\nВремя: ${formatTime(runTime)}\n${recordLine}\n\nОнлайн Топ-3 уровня:\n${top3Lines}`,
+        `ФИНИШ!\n\nВремя: ${formatTime(runTime)}\n${recordLine}${unlockBanner}\n\nОнлайн Топ-3 уровня:\n${top3Lines}`,
       );
     }
     this.centerText.setVisible(true);
@@ -3159,8 +3108,6 @@ export class GameScene extends Phaser.Scene {
     this.resetMobileInputs();
     raceSfx.stopAllLoops();
     this.forgetKeyPresses();
-    this.finishActionBtn?.destroy();
-    this.finishActionBtn = undefined;
     this.player.setAlpha(1).setAngle(0).setTint(0x5d5d5d);
     this.resetPlayerEffects(true);
     this.updateHud(this.time.now);
@@ -3243,8 +3190,9 @@ export class GameScene extends Phaser.Scene {
     this.timeText.setText(formatTime(this.raceTime));
     this.recordText.setText(best !== undefined ? `РЕКОРД  ${formatTime(best)}` : 'РЕКОРД  --');
 
-    const speedKmh = Math.min(GAME_CONFIG.nitroMaxSpeedKmh, Math.round(this.speed * GAME_CONFIG.speedToKmh));
-    const speedRatio = Phaser.Math.Clamp(speedKmh / GAME_CONFIG.nitroMaxSpeedKmh, 0, 1);
+    const maxDisplayKmh = GAME_CONFIG.nitroMaxSpeedKmh + this.carSpeedBonusKmh;
+    const speedKmh = Math.min(maxDisplayKmh, Math.round(this.speed * GAME_CONFIG.speedToKmh));
+    const speedRatio = Phaser.Math.Clamp(speedKmh / maxDisplayKmh, 0, 1);
     const hasNitro = time < this.nitroUntil;
     const speedColor = hasNitro ? 0xfee761 : speedKmh >= 160 ? 0xfeae34 : 0x38bdf8;
     this.speedText.setText(`${speedKmh}`).setColor(hasNitro ? '#fee761' : '#ffffff');

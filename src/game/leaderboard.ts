@@ -1,11 +1,10 @@
 import { doc, onSnapshot, runTransaction, serverTimestamp, type DocumentData } from 'firebase/firestore';
 import {
-  auth,
   db,
+  ensureAnonymousSignIn,
+  getOnlineAuthStatus,
   handleFirestoreError,
-  isVerifiedSignedIn,
   OperationType,
-  subscribeAuthState,
 } from './firebase';
 import { LEVELS } from './levels';
 
@@ -36,7 +35,7 @@ export type LeaderboardEntry = {
 
 type StoredLeaderboard = Record<string, LeaderboardEntry[]>;
 
-export type OnlineSubmitStatus = 'saved' | 'not-top3' | 'auth-required' | 'invalid-time' | 'error';
+export type OnlineSubmitStatus = 'saved' | 'not-top3' | 'auth-disabled' | 'invalid-time' | 'error';
 
 export type RecordResult = {
   status: OnlineSubmitStatus;
@@ -45,17 +44,9 @@ export type RecordResult = {
   bestTimeMs: number | undefined;
 };
 
-type PendingSubmission = {
-  levelIndex: number;
-  nickname: string;
-  timeMs: number;
-  carName: string;
-};
-
 const onlineSlots: Record<string, LeaderboardEntry | null> = {};
 let onlineSnapshotCount = 0;
 let syncStarted = false;
-let pendingSubmission: PendingSubmission | null = null;
 const updateListeners = new Set<() => void>();
 
 /** Формирует фиксированный ID слота: level_0_place_1 .. level_2_place_3. */
@@ -190,14 +181,8 @@ export function startOnlineLeaderboardSync(): void {
     }
   }
 
-  // Если игрок вошёл в Google сразу после заезда, автоматически отправляем отложенный результат
-  subscribeAuthState((user) => {
-    if (user && user.emailVerified && pendingSubmission) {
-      const pending = pendingSubmission;
-      pendingSubmission = null;
-      void submitOnlineLevelResult(pending.levelIndex, pending.nickname, pending.timeMs, pending.carName);
-    }
-  });
+  // Незаметно создаём анонимную сессию Firebase при старте, чтобы рекорды сохранялись без входа в Google
+  void ensureAnonymousSignIn();
 }
 
 /** Подписка UI на обновления онлайн-таблицы в реальном времени. */
@@ -300,23 +285,19 @@ export async function submitOnlineLevelResult(
 
   const newEntry: LeaderboardEntry = { nickname, timeMs: roundedTime, carName };
 
-  // Проверяем, прошёл ли игрок в топ-3 и авторизован ли через Google
-  if (!isVerifiedSignedIn() || !auth.currentUser) {
+  // Автоматически подключаем анонимную сессию Firebase (без окон входа Google)
+  const user = await ensureAnonymousSignIn();
+  if (!user) {
     const current = getLevelLeaderboard(levelIndex);
-    const preview = [...current, newEntry].sort((a, b) => a.timeMs - b.timeMs).slice(0, TOP_RECORDS_LIMIT);
-    const wouldRankIndex = preview.indexOf(newEntry);
-    if (wouldRankIndex >= 0) {
-      pendingSubmission = { levelIndex, nickname, timeMs: roundedTime, carName };
-    }
     return {
-      status: 'auth-required',
-      rank: wouldRankIndex >= 0 ? wouldRankIndex + 1 : null,
+      status: getOnlineAuthStatus() === 'disabled' ? 'auth-disabled' : 'error',
+      rank: null,
       entries: current,
       bestTimeMs: current[0]?.timeMs,
     };
   }
 
-  const uid = auth.currentUser.uid;
+  const uid = user.uid;
   const slotRefs = [1, 2, 3].map((place) => doc(db, SLOT_COLLECTION, slotDocId(levelIndex, place)));
   const txPath = `${SLOT_COLLECTION}/level_${levelIndex}_place_1..3`;
 
@@ -373,7 +354,6 @@ export async function submitOnlineLevelResult(
     onlineSnapshotCount += 1;
     saveCachedBoard(buildBoardFromOnlineSlots());
     notifyListeners();
-    pendingSubmission = null;
 
     return txResult;
   } catch (error) {

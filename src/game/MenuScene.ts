@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { getDeviceType, track } from '../analytics';
 import { DEFAULT_CAR, findCar, loadCarAssets, loadSelectedCarId, type CarInfo } from './cars';
 import { DISPLAY_FONT, UI_FONT, UI_FONT_REGULAR } from './fonts';
-import { isVerifiedSignedIn, signInWithGoogle, signOutGoogle, subscribeAuthState } from './firebase';
+import { getOnlineAuthStatus, subscribeAuthState } from './firebase';
 import { GAME_CONFIG } from './gameConfig';
 import {
   DEFAULT_NICKNAME,
@@ -13,9 +13,8 @@ import {
   subscribeLeaderboardUpdates,
   TOP_RECORDS_LIMIT,
 } from './leaderboard';
-import { LEVELS, MAX_NITRO_SPEED_PX, MAX_PLAYER_SPEED_PX } from './levels';
+import { isLevelUnlocked, LEVELS, MAX_NITRO_SPEED_PX, MAX_PLAYER_SPEED_PX } from './levels';
 import { isMobileScene, isPortraitScene } from './mobileControls';
-import { showGoogleAuthModal } from './authModal';
 import { showNicknameModal } from './nicknameModal';
 import { makeRoadTexture, makeSpriteTextures, PIXEL_SIZE, ROAD_TILE_HEIGHT } from './pixelArt';
 import { loadRoadworksAssets } from './roadworks';
@@ -50,6 +49,10 @@ const COLOR_BTN_DARK = 0x2d3754;
 const COLOR_BTN_DARK_HOVER = 0x3b486d;
 const COLOR_ACCENT = 0xfee761;
 const COLOR_ACCENT_HOVER = 0xfff08a;
+const COLOR_PANEL_LOCKED = 0x161a29;
+const COLOR_BORDER_LOCKED = 0x2c344d;
+const COLOR_ACCENT_LOCKED = 0x4b5775;
+const COLOR_BTN_LOCKED = 0x20263b;
 
 const MEDAL_COLORS = ['#fee761', '#dce3ee', '#e4a672'] as const;
 
@@ -106,11 +109,11 @@ const LEVEL_MENU_META: LevelMenuMeta[] = [
     summary: 'Снежные декорации, встречка и лёгкий занос на льду и снегу',
   },
   {
-    difficulty: 'ПРАЗДНИК',
+    difficulty: 'БОНУС · ПРАЗДНИК',
     accent: 0xff5e6c,
     accentHex: '#ff5e6c',
     shortTitle: 'Новогодняя трасса',
-    summary: 'Новогодние декорации, спокойная езда без льда и 8-битная музыка',
+    summary: 'Бонусный уровень: всегда открыт, новогодние декорации и 8-битная музыка',
   },
 ];
 
@@ -129,12 +132,12 @@ export class MenuScene extends Phaser.Scene {
   private playerNickname = DEFAULT_NICKNAME;
   private playerNickText!: Phaser.GameObjects.Text;
   private authStatusText?: Phaser.GameObjects.Text;
-  private authBtn?: InteractiveButton;
-  private levelRecordTexts: Phaser.GameObjects.Text[] = [];
+  private levelRecordTexts: Array<Phaser.GameObjects.Text | undefined> = [];
+  private levelCardContainers: Array<Phaser.GameObjects.Container | undefined> = [];
+  private lockNoticeText?: Phaser.GameObjects.Text;
   private unsubLeaderboard?: () => void;
   private unsubAuth?: () => void;
   private closeNicknameModal?: () => void;
-  private closeAuthModal?: () => void;
   private isNicknameOpen = false;
   private blockMenuInputUntil = 0;
 
@@ -235,6 +238,8 @@ export class MenuScene extends Phaser.Scene {
     this.activeTab = null;
     this.overlay = undefined;
     this.levelRecordTexts = [];
+    this.levelCardContainers = [];
+    this.lockNoticeText = undefined;
     this.isNicknameOpen = false;
     this.blockMenuInputUntil = 0;
     this.sandboxSpeed = 120;
@@ -280,8 +285,6 @@ export class MenuScene extends Phaser.Scene {
       this.unsubAuth = undefined;
       this.closeNicknameModal?.();
       this.closeNicknameModal = undefined;
-      this.closeAuthModal?.();
-      this.closeAuthModal = undefined;
       this.isNicknameOpen = false;
       this.input.enabled = true;
       if (this.input.keyboard) {
@@ -383,32 +386,14 @@ export class MenuScene extends Phaser.Scene {
     const contentW = width - padX * 2;
     const cx = width / 2;
 
-    // 1. Верхняя панель: Google онлайн слева + Игрок / Сменить ник справа
+    // 1. Верхняя панель: статус общей онлайн-таблицы слева + Игрок / Сменить ник справа
     this.authStatusText = this.add
-      .text(padX, 16, '', {
+      .text(padX, 24, '', {
         ...UI_FONT,
         fontSize: '12px',
-        color: '#feae34',
+        color: '#63c74d',
       })
       .setOrigin(0, 0);
-
-    const authBg = this.add
-      .rectangle(padX + 86, 52, 172, 32, COLOR_ACCENT)
-      .setStrokeStyle(1, COLOR_ACCENT)
-      .setInteractive({ useHandCursor: true });
-    const authLabel = this.add
-      .text(padX + 86, 52, 'ВОЙТИ (GOOGLE)', {
-        ...DISPLAY_FONT,
-        fontSize: '10px',
-        color: '#121524',
-      })
-      .setOrigin(0.5);
-    authBg.on('pointerover', () => raceSfx.playUiHover());
-    authBg.on('pointerup', () => {
-      raceSfx.playUiClick();
-      this.handleAuthToggle();
-    });
-    this.authBtn = { bg: authBg, label: authLabel };
     this.refreshAuthUI();
 
     this.playerNickText = this.add
@@ -500,29 +485,35 @@ export class MenuScene extends Phaser.Scene {
   ): void {
     const halfW = w / 2;
     const halfH = h / 2;
+    const unlocked = isLevelUnlocked(levelIndex);
     const leader = getLevelLeaderboard(levelIndex)[0];
     const compact = h < 96;
 
     const frame = this.add
-      .rectangle(0, 0, w, h, COLOR_PANEL)
-      .setStrokeStyle(2, COLOR_BORDER)
-      .setInteractive({ useHandCursor: true });
-    const leftAccent = this.add.rectangle(-halfW + 3, 0, 6, h - 4, meta.accent);
+      .rectangle(0, 0, w, h, unlocked ? COLOR_PANEL : COLOR_PANEL_LOCKED)
+      .setStrokeStyle(2, unlocked ? COLOR_BORDER : COLOR_BORDER_LOCKED)
+      .setInteractive({ useHandCursor: unlocked });
+    const leftAccent = this.add.rectangle(-halfW + 3, 0, 6, h - 4, unlocked ? meta.accent : COLOR_ACCENT_LOCKED);
 
     const textLeft = -halfW + 16;
     const kicker = this.add
-      .text(textLeft, -halfH + 8, `УРОВЕНЬ ${levelIndex + 1} · ${meta.difficulty}`, {
-        ...UI_FONT,
-        fontSize: '11px',
-        color: meta.accentHex,
-      })
+      .text(
+        textLeft,
+        -halfH + 8,
+        unlocked ? `УРОВЕНЬ ${levelIndex + 1} · ${meta.difficulty}` : `🔒 УРОВЕНЬ ${levelIndex + 1} · ЗАКРЫТ`,
+        {
+          ...UI_FONT,
+          fontSize: '11px',
+          color: unlocked ? meta.accentHex : '#7f8ea8',
+        },
+      )
       .setOrigin(0, 0);
 
     const title = this.add
       .text(textLeft, -halfH + 24, meta.shortTitle, {
         ...DISPLAY_FONT,
         fontSize: compact ? '14px' : '15px',
-        color: '#ffffff',
+        color: unlocked ? '#ffffff' : '#95a3bc',
       })
       .setOrigin(0, 0);
 
@@ -530,12 +521,17 @@ export class MenuScene extends Phaser.Scene {
 
     if (!compact) {
       const summary = this.add
-        .text(textLeft, -halfH + 46, meta.summary, {
-          ...UI_FONT_REGULAR,
-          fontSize: '11px',
-          color: '#c0cbdc',
-          wordWrap: { width: w - 156 },
-        })
+        .text(
+          textLeft,
+          -halfH + 46,
+          unlocked ? meta.summary : `Пройди Уровень ${levelIndex}, чтобы открыть`,
+          {
+            ...UI_FONT_REGULAR,
+            fontSize: '11px',
+            color: unlocked ? '#c0cbdc' : '#8b9bb4',
+            wordWrap: { width: w - 156 },
+          },
+        )
         .setOrigin(0, 0);
       items.push(summary);
     }
@@ -544,33 +540,45 @@ export class MenuScene extends Phaser.Scene {
       .text(
         textLeft,
         halfH - (compact ? 16 : 18),
-        leader ? `1 место: ${leader.nickname} · ${formatTime(leader.timeMs)}` : 'Топ-3: рекордов пока нет',
+        unlocked
+          ? leader
+            ? `1 место: ${leader.nickname} · ${formatTime(leader.timeMs)}`
+            : 'Топ-3: рекордов пока нет'
+          : `🔒 Пройди Уровень ${levelIndex}`,
         {
           ...UI_FONT,
           fontSize: '11px',
-          color: leader ? '#fee761' : '#8b9bb4',
+          color: unlocked ? (leader ? '#fee761' : '#8b9bb4') : '#7f8ea8',
         },
       )
       .setOrigin(0, 0.5);
-    this.levelRecordTexts[levelIndex] = recordLine;
+    if (unlocked) {
+      this.levelRecordTexts[levelIndex] = recordLine;
+    }
 
     const playW = 114;
     const playH = Math.min(44, h - 18);
     const playX = halfW - 12 - playW / 2;
-    const btnBg = this.add.rectangle(playX, 0, playW, playH, COLOR_ACCENT).setStrokeStyle(1, COLOR_ACCENT);
+    const btnBg = this.add
+      .rectangle(playX, 0, playW, playH, unlocked ? COLOR_ACCENT : COLOR_BTN_LOCKED)
+      .setStrokeStyle(1, unlocked ? COLOR_ACCENT : COLOR_BORDER_LOCKED);
     const btnLabel = this.add
-      .text(playX, 0, 'ИГРАТЬ ▶', {
+      .text(playX, 0, unlocked ? 'ИГРАТЬ ▶' : '🔒 ЗАКРЫТ', {
         ...DISPLAY_FONT,
         fontSize: '11px',
-        color: '#121524',
+        color: unlocked ? '#121524' : '#8b9bb4',
       })
       .setOrigin(0.5);
 
-    frame.on('pointerover', () => raceSfx.playUiHover());
+    if (unlocked) {
+      frame.on('pointerover', () => raceSfx.playUiHover());
+    }
     frame.on('pointerdown', () => this.startLevel(levelIndex));
 
     items.push(recordLine, btnBg, btnLabel);
-    this.add.container(x, y, items);
+    const container = this.add.container(x, y, items);
+    container.setData('baseX', x);
+    this.levelCardContainers[levelIndex] = container;
   }
 
   private createPortraitGarageBar(x: number, y: number, w: number, h: number): void {
@@ -640,38 +648,14 @@ export class MenuScene extends Phaser.Scene {
       })
       .setOrigin(0.5, 0);
 
-    // Статус онлайн-рекордов и вход через Google слева сверху
+    // Статус общей онлайн-таблицы рекордов слева сверху (без входа через Google)
     this.authStatusText = this.add
-      .text(leftEdge, 22, '', {
+      .text(leftEdge, 28, '', {
         ...UI_FONT,
         fontSize: '13px',
-        color: '#feae34',
+        color: '#63c74d',
       })
       .setOrigin(0, 0);
-
-    const authBg = this.add
-      .rectangle(leftEdge + 82, 56, 164, 28, COLOR_ACCENT)
-      .setStrokeStyle(1, COLOR_ACCENT)
-      .setInteractive({ useHandCursor: true });
-    const authLabel = this.add
-      .text(leftEdge + 82, 56, 'ВОЙТИ (GOOGLE)', {
-        ...DISPLAY_FONT,
-        fontSize: '11px',
-        color: '#121524',
-      })
-      .setOrigin(0.5);
-    authBg.on('pointerover', () => {
-      authBg.setFillStyle(isVerifiedSignedIn() ? COLOR_BTN_DARK_HOVER : COLOR_ACCENT_HOVER);
-      raceSfx.playUiHover();
-    });
-    authBg.on('pointerout', () => {
-      authBg.setFillStyle(isVerifiedSignedIn() ? COLOR_BTN_DARK : COLOR_ACCENT);
-    });
-    authBg.on('pointerup', () => {
-      raceSfx.playUiClick();
-      this.handleAuthToggle();
-    });
-    this.authBtn = { bg: authBg, label: authLabel };
     this.refreshAuthUI();
 
     // Текущий игрок и кнопка смены ника справа сверху
@@ -694,80 +678,17 @@ export class MenuScene extends Phaser.Scene {
       .setOrigin(0, 0.5);
   }
 
-  private handleAuthToggle(): void {
-    if (this.isMenuInputBlocked()) return;
-    if (isVerifiedSignedIn()) {
-      void signOutGoogle().then(() => {
-        if (!this.scene.isActive()) return;
-        this.refreshAuthUI();
-        this.refreshLeaderboardUI();
-      });
-      return;
-    }
-    this.startGoogleSignIn();
-  }
-
-  private startGoogleSignIn(): void {
-    if (this.isMenuInputBlocked()) return;
-    // На телефоне canvas touchend часто блокирует window.open() — сразу открываем нативное DOM-окно входа
-    if (this.isMobileUi) {
-      this.openGoogleAuthModal();
-      return;
-    }
-    // На ПК запускаем signInWithPopup синхронно внутри pointerup (жест пользователя)
-    const signInPromise = signInWithGoogle();
-    if (this.authBtn && !isVerifiedSignedIn()) {
-      this.authBtn.label.setText('ОТКРЫТИЕ...');
-    }
-    void signInPromise.then((result) => {
-      if (!this.scene.isActive()) return;
-      if (result.user) {
-        raceSfx.playUiConfirm();
-        this.refreshAuthUI();
-        this.refreshLeaderboardUI();
-        return;
-      }
-      this.refreshAuthUI();
-      if (!result.cancelled) {
-        this.openGoogleAuthModal(result.errorMessage);
-      }
-    });
-  }
-
-  private openGoogleAuthModal(initialError?: string): void {
-    this.closeAuthModal?.();
-    this.isNicknameOpen = true;
-    this.input.enabled = false;
-    if (this.input.keyboard) {
-      this.input.keyboard.enabled = false;
-      this.input.keyboard.disableGlobalCapture();
-    }
-    this.closeAuthModal = showGoogleAuthModal({
-      initialError,
-      onSuccess: () => {
-        this.closeAuthModal = undefined;
-        this.finishNicknamePrompt();
-        if (!this.scene.isActive()) return;
-        this.refreshAuthUI();
-        this.refreshLeaderboardUI();
-      },
-      onClose: () => {
-        this.closeAuthModal = undefined;
-        this.finishNicknamePrompt();
-      },
-    });
-  }
-
   private refreshAuthUI(): void {
-    if (!this.authStatusText || !this.authBtn) return;
-    if (isVerifiedSignedIn()) {
-      this.authStatusText.setText('● ОНЛАЙН (GOOGLE)').setColor('#63c74d');
-      this.authBtn.label.setText('ВЫЙТИ').setColor('#ffffff');
-      this.authBtn.bg.setFillStyle(COLOR_BTN_DARK).setStrokeStyle(1, COLOR_BORDER);
+    if (!this.authStatusText) return;
+    const status = getOnlineAuthStatus();
+    if (status === 'connected') {
+      this.authStatusText.setText('● ОНЛАЙН ТОП-3').setColor('#63c74d');
+    } else if (status === 'connecting') {
+      this.authStatusText.setText('● ПОДКЛЮЧЕНИЕ...').setColor('#94e2ff');
+    } else if (status === 'disabled') {
+      this.authStatusText.setText('● ТОП-3: ВКЛЮЧИ ANONYMOUS').setColor('#feae34');
     } else {
-      this.authStatusText.setText('ОНЛАЙН: ТОЛЬКО ПРОСМОТР').setColor('#feae34');
-      this.authBtn.label.setText('ВОЙТИ (GOOGLE)').setColor('#121524');
-      this.authBtn.bg.setFillStyle(COLOR_ACCENT).setStrokeStyle(1, COLOR_ACCENT);
+      this.authStatusText.setText('● ОНЛАЙН: ТОЛЬКО ПРОСМОТР').setColor('#feae34');
     }
   }
 
@@ -820,40 +741,51 @@ export class MenuScene extends Phaser.Scene {
   ): void {
     const halfW = cardW / 2;
     const halfH = cardH / 2;
+    const unlocked = isLevelUnlocked(levelIndex);
     const leader = getLevelLeaderboard(levelIndex)[0];
 
     const frame = this.add
-      .rectangle(0, 0, cardW, cardH, COLOR_PANEL)
-      .setStrokeStyle(2, COLOR_BORDER)
-      .setInteractive({ useHandCursor: true });
+      .rectangle(0, 0, cardW, cardH, unlocked ? COLOR_PANEL : COLOR_PANEL_LOCKED)
+      .setStrokeStyle(2, unlocked ? COLOR_BORDER : COLOR_BORDER_LOCKED)
+      .setInteractive({ useHandCursor: unlocked });
 
-    const topAccent = this.add.rectangle(0, -halfH + 3, cardW - 4, 5, meta.accent);
+    const topAccent = this.add.rectangle(0, -halfH + 3, cardW - 4, 5, unlocked ? meta.accent : COLOR_ACCENT_LOCKED);
 
     const kicker = this.add
-      .text(-halfW + 14, -halfH + 13, `УРОВЕНЬ ${levelIndex + 1} · ${meta.difficulty}`, {
-        ...UI_FONT,
-        fontSize: '11px',
-        color: meta.accentHex,
-      })
+      .text(
+        -halfW + 14,
+        -halfH + 13,
+        unlocked ? `УРОВЕНЬ ${levelIndex + 1} · ${meta.difficulty}` : `🔒 УРОВЕНЬ ${levelIndex + 1} · ЗАКРЫТ`,
+        {
+          ...UI_FONT,
+          fontSize: '11px',
+          color: unlocked ? meta.accentHex : '#7f8ea8',
+        },
+      )
       .setOrigin(0, 0);
 
     const title = this.add
       .text(-halfW + 14, -halfH + 30, meta.shortTitle, {
         ...DISPLAY_FONT,
         fontSize: '14px',
-        color: '#ffffff',
+        color: unlocked ? '#ffffff' : '#95a3bc',
         wordWrap: { width: cardW - 28 },
       })
       .setOrigin(0, 0);
 
     const summary = this.add
-      .text(-halfW + 14, -halfH + 54, meta.summary, {
-        ...UI_FONT_REGULAR,
-        fontSize: '12px',
-        color: '#c0cbdc',
-        lineSpacing: 3,
-        wordWrap: { width: cardW - 28 },
-      })
+      .text(
+        -halfW + 14,
+        -halfH + 54,
+        unlocked ? meta.summary : `Пройди Уровень ${levelIndex}, чтобы открыть трассу`,
+        {
+          ...UI_FONT_REGULAR,
+          fontSize: '12px',
+          color: unlocked ? '#c0cbdc' : '#8b9bb4',
+          lineSpacing: 3,
+          wordWrap: { width: cardW - 28 },
+        },
+      )
       .setOrigin(0, 0);
 
     const btnW = cardW > 320 ? 116 : 94;
@@ -865,42 +797,54 @@ export class MenuScene extends Phaser.Scene {
       .text(
         -halfW + 14,
         bottomY,
-        leader ? `1 место: ${leader.nickname} · ${formatTime(leader.timeMs)}` : 'Топ-3: рекордов нет',
+        unlocked
+          ? leader
+            ? `1 место: ${leader.nickname} · ${formatTime(leader.timeMs)}`
+            : 'Топ-3: рекордов нет'
+          : `🔒 Нужен Уровень ${levelIndex}`,
         {
           ...UI_FONT,
           fontSize: '11px',
-          color: leader ? '#fee761' : '#8b9bb4',
+          color: unlocked ? (leader ? '#fee761' : '#8b9bb4') : '#7f8ea8',
           wordWrap: { width: cardW - btnW - 34 },
         },
       )
       .setOrigin(0, 0.5);
-    this.levelRecordTexts[levelIndex] = recordLine;
+    if (unlocked) {
+      this.levelRecordTexts[levelIndex] = recordLine;
+    }
 
-    const btnBg = this.add.rectangle(btnX, bottomY, btnW, btnH, COLOR_BTN_DARK).setStrokeStyle(1, COLOR_BORDER);
+    const btnBg = this.add
+      .rectangle(btnX, bottomY, btnW, btnH, unlocked ? COLOR_BTN_DARK : COLOR_BTN_LOCKED)
+      .setStrokeStyle(1, unlocked ? COLOR_BORDER : COLOR_BORDER_LOCKED);
     const btnLabel = this.add
-      .text(btnX, bottomY, `СТАРТ [${levelIndex + 1}]`, {
+      .text(btnX, bottomY, unlocked ? `СТАРТ [${levelIndex + 1}]` : '🔒 ЗАКРЫТ', {
         ...DISPLAY_FONT,
         fontSize: '10px',
-        color: '#ffffff',
+        color: unlocked ? '#ffffff' : '#8b9bb4',
       })
       .setOrigin(0.5);
 
-    const setHovered = (hovered: boolean) => {
-      frame.setFillStyle(hovered ? COLOR_PANEL_HOVER : COLOR_PANEL);
-      frame.setStrokeStyle(2, hovered ? COLOR_BORDER_ACTIVE : COLOR_BORDER);
-      btnBg.setFillStyle(hovered ? COLOR_ACCENT : COLOR_BTN_DARK);
-      btnBg.setStrokeStyle(1, hovered ? COLOR_ACCENT : COLOR_BORDER);
-      btnLabel.setColor(hovered ? '#121524' : '#ffffff');
-    };
+    if (unlocked) {
+      const setHovered = (hovered: boolean) => {
+        frame.setFillStyle(hovered ? COLOR_PANEL_HOVER : COLOR_PANEL);
+        frame.setStrokeStyle(2, hovered ? COLOR_BORDER_ACTIVE : COLOR_BORDER);
+        btnBg.setFillStyle(hovered ? COLOR_ACCENT : COLOR_BTN_DARK);
+        btnBg.setStrokeStyle(1, hovered ? COLOR_ACCENT : COLOR_BORDER);
+        btnLabel.setColor(hovered ? '#121524' : '#ffffff');
+      };
 
-    frame.on('pointerover', () => {
-      setHovered(true);
-      raceSfx.playUiHover();
-    });
-    frame.on('pointerout', () => setHovered(false));
+      frame.on('pointerover', () => {
+        setHovered(true);
+        raceSfx.playUiHover();
+      });
+      frame.on('pointerout', () => setHovered(false));
+    }
     frame.on('pointerdown', () => this.startLevel(levelIndex));
 
-    this.add.container(x, y, [frame, topAccent, kicker, title, summary, recordLine, btnBg, btnLabel]);
+    const container = this.add.container(x, y, [frame, topAccent, kicker, title, summary, recordLine, btnBg, btnLabel]);
+    container.setData('baseX', x);
+    this.levelCardContainers[levelIndex] = container;
   }
 
   // --- Нижние панели: Гараж и Рекорды / Правила / Обучение ---
@@ -1281,46 +1225,22 @@ export class MenuScene extends Phaser.Scene {
     });
 
     const footerY = this.modalTop + this.modalHeight - 44;
-    if (isVerifiedSignedIn()) {
-      items.push(
-        this.add
-          .text(
-            this.scale.width / 2,
-            footerY,
-            '● Онлайн (Google) · Общие рекорды сохраняются навсегда для всех игроков (топ-3, без сброса).',
-            {
-              ...UI_FONT_REGULAR,
-              fontSize: '13px',
-              color: '#9be58b',
-            },
-          )
-          .setOrigin(0.5, 0.5),
-      );
-    } else {
-      items.push(
-        this.add
-          .text(baseLeft, footerY, 'Онлайн-таблица видна всем. Войди через Google, чтобы записывать свои рекорды.', {
-            ...UI_FONT_REGULAR,
-            fontSize: '13px',
-            color: '#c0cbdc',
-          })
-          .setOrigin(0, 0.5),
-      );
-      const loginBtn = this.makeButton(
-        this.wideLeft + WIDE_CONTENT_WIDTH - 128,
-        footerY,
-        208,
-        36,
-        'ВОЙТИ (GOOGLE)',
-        true,
-        () => this.startGoogleSignIn(),
-        '12px',
-        true,
-        'click',
-        'pointerup',
-      );
-      items.push(loginBtn.bg, loginBtn.label);
-    }
+    const status = getOnlineAuthStatus();
+    const footerText =
+      status === 'connected'
+        ? '● Онлайн-таблица активна · Рекорды записываются автоматически по нику (топ-3, без сброса).'
+        : status === 'disabled'
+          ? 'Включи Anonymous Auth в Firebase Console, чтобы записывать рекорды без входа в Google.'
+          : 'Общая онлайн-таблица Топ-3 · Рекорды записываются автоматически после финиша.';
+    items.push(
+      this.add
+        .text(this.scale.width / 2, footerY, footerText, {
+          ...UI_FONT_REGULAR,
+          fontSize: '13px',
+          color: status === 'connected' ? '#9be58b' : '#feae34',
+        })
+        .setOrigin(0.5, 0.5),
+    );
 
     return this.add.container(0, 0, items);
   }
@@ -1424,35 +1344,28 @@ export class MenuScene extends Phaser.Scene {
       }
     });
 
-    const footerY = this.modalTop + this.modalHeight - 54;
-    if (isVerifiedSignedIn()) {
-      items.push(
-        this.add
-          .text(cx, footerY, '● Онлайн (Google) · Рекорды сохраняются навсегда', {
+    const footerY = this.modalTop + this.modalHeight - 48;
+    const status = getOnlineAuthStatus();
+    items.push(
+      this.add
+        .text(
+          cx,
+          footerY,
+          status === 'connected'
+            ? '● Онлайн · Рекорды записываются автоматически'
+            : status === 'disabled'
+              ? 'Включи Anonymous Auth в Firebase Console'
+              : 'Общая онлайн-таблица Топ-3 (без сброса)',
+          {
             ...UI_FONT_REGULAR,
             fontSize: '13px',
-            color: '#9be58b',
+            color: status === 'connected' ? '#9be58b' : '#feae34',
             align: 'center',
             wordWrap: { width: cardW },
-          })
-          .setOrigin(0.5),
-      );
-    } else {
-      const loginBtn = this.makeButton(
-        cx,
-        footerY,
-        cardW - 40,
-        44,
-        'ВОЙТИ (GOOGLE) ДЛЯ ЗАПИСИ РЕКОРДА',
-        true,
-        () => this.startGoogleSignIn(),
-        '11px',
-        false,
-        'click',
-        'pointerup',
-      );
-      items.push(loginBtn.bg, loginBtn.label);
-    }
+          },
+        )
+        .setOrigin(0.5),
+    );
 
     return this.add.container(0, 0, items);
   }
@@ -1898,7 +1811,9 @@ export class MenuScene extends Phaser.Scene {
     const roadFrame = this.add.rectangle(cx, cy, w + 4, h + 4, 0x121524).setStrokeStyle(2, 0x52638a);
     this.sandboxRoad = this.add.tileSprite(cx, cy, w, h, texKey);
 
-    this.sandboxShadow = this.add.image(cx + 4, cy + 51, 'car-shadow').setScale(SANDBOX_CAR_SCALE);
+    this.sandboxShadow = this.add
+      .image(cx + 4, cy + 51, this.selectedCar.shadowKey ?? 'car-shadow')
+      .setScale(SANDBOX_CAR_SCALE);
     this.sandboxLightLeft = this.add
       .image(cx - 9, cy + 22, 'headlight-beam')
       .setOrigin(0.5, 1)
@@ -2083,9 +1998,13 @@ export class MenuScene extends Phaser.Scene {
     }
 
     const hasNitro = time < this.sandboxNitroUntil;
+    const carBonusKmh = this.selectedCar.speedBonusKmh ?? 0;
+    const carBonusPx = carBonusKmh / GAME_CONFIG.speedToKmh;
+    const baseMaxSpeed = Math.min(SANDBOX_MAX_SPEED, MAX_PLAYER_SPEED_PX) + carBonusPx;
+    const nitroCapPx = MAX_NITRO_SPEED_PX + carBonusPx;
     const maxSpeed = hasNitro
-      ? Math.min(SANDBOX_MAX_SPEED * GAME_CONFIG.nitroSpeedBonus, MAX_NITRO_SPEED_PX)
-      : Math.min(SANDBOX_MAX_SPEED, MAX_PLAYER_SPEED_PX);
+      ? Math.min(baseMaxSpeed * GAME_CONFIG.nitroSpeedBonus, nitroCapPx)
+      : baseMaxSpeed;
 
     if (hasNitro) {
       this.sandboxSpeed += GAME_CONFIG.nitroAcceleration * seconds;
@@ -2101,7 +2020,7 @@ export class MenuScene extends Phaser.Scene {
     if (this.sandboxSpeed > maxSpeed) {
       this.sandboxSpeed = Math.max(maxSpeed, this.sandboxSpeed - GAME_CONFIG.brake * seconds);
     }
-    this.sandboxSpeed = Phaser.Math.Clamp(this.sandboxSpeed, 0, MAX_NITRO_SPEED_PX);
+    this.sandboxSpeed = Phaser.Math.Clamp(this.sandboxSpeed, 0, nitroCapPx);
     this.sandboxRoad.tilePositionY -= this.sandboxSpeed * seconds;
 
     let dx = 0;
@@ -2143,7 +2062,8 @@ export class MenuScene extends Phaser.Scene {
         .setScale(0.75, 0.7 + Math.sin(time * 0.05) * 0.2);
     }
 
-    const speedKmh = Math.min(GAME_CONFIG.nitroMaxSpeedKmh, Math.round(this.sandboxSpeed * GAME_CONFIG.speedToKmh));
+    const maxSandboxKmh = GAME_CONFIG.nitroMaxSpeedKmh + carBonusKmh;
+    const speedKmh = Math.min(maxSandboxKmh, Math.round(this.sandboxSpeed * GAME_CONFIG.speedToKmh));
     this.sandboxSpeedText.setText(`${speedKmh} км/ч`);
 
     const cooldownLeft = Math.max(0, this.sandboxNitroReadyAt - time);
@@ -2316,10 +2236,59 @@ export class MenuScene extends Phaser.Scene {
 
   private startLevel(levelIndex: number): void {
     if (this.isMenuInputBlocked()) return;
+    if (!isLevelUnlocked(levelIndex)) {
+      this.showLockedLevelHint(levelIndex);
+      return;
+    }
     raceSfx.playUiConfirm();
     this.registry.set('carId', this.selectedCar.id);
     this.registry.set('nickname', this.playerNickname);
     this.scene.start('GameScene', { levelIndex, totalTime: 0 });
+  }
+
+  private showLockedLevelHint(levelIndex: number): void {
+    raceSfx.playUiBack();
+
+    const card = this.levelCardContainers[levelIndex];
+    if (card) {
+      const baseX = (card.getData('baseX') as number | undefined) ?? card.x;
+      this.tweens.killTweensOf(card);
+      card.setX(baseX);
+      this.tweens.add({
+        targets: card,
+        x: baseX + 5,
+        duration: 45,
+        yoyo: true,
+        repeat: 2,
+        onComplete: () => card.setX(baseX),
+      });
+    }
+
+    const noticeY = this.isPortrait ? 148 : 114;
+    const message = `🔒 Уровень ${levelIndex + 1} закрыт — сначала пройди Уровень ${levelIndex}`;
+    if (!this.lockNoticeText) {
+      this.lockNoticeText = this.add
+        .text(this.scale.width / 2, noticeY, message, {
+          ...UI_FONT,
+          fontSize: this.isPortrait ? '12px' : '13px',
+          color: '#fee761',
+          backgroundColor: '#1a2034',
+          padding: { x: 14, y: 6 },
+        })
+        .setOrigin(0.5)
+        .setDepth(40);
+    } else {
+      this.lockNoticeText.setText(message).setPosition(this.scale.width / 2, noticeY).setAlpha(1).setVisible(true);
+    }
+
+    this.tweens.killTweensOf(this.lockNoticeText);
+    this.tweens.add({
+      targets: this.lockNoticeText,
+      alpha: 0,
+      delay: 1700,
+      duration: 350,
+      onComplete: () => this.lockNoticeText?.setVisible(false),
+    });
   }
 
   private openGarage(): void {

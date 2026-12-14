@@ -28,10 +28,6 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
     // --- Validation Blueprint (Anti-Update-Gap) ---
     function isValidLeaderboardSlot(data, slotId) {
       return data.keys().hasAll([
@@ -104,13 +100,13 @@ service cloud.firestore {
       // Collection-wide list queries are disabled; client fetches exact 15 slot IDs
       allow list: if false;
 
-      // Create an empty Top-3 slot (verified users only, strict schema & bounds)
-      allow create: if isVerifiedUser()
+      // Create an empty Top-3 slot (authenticated player including anonymous session, strict schema & bounds)
+      allow create: if isSignedIn()
         && isValidSlotId(slotId)
         && isValidLeaderboardSlot(incoming(), slotId);
 
       // Update an existing slot ONLY with a strictly faster race time (non-resettable)
-      allow update: if isVerifiedUser()
+      allow update: if isSignedIn()
         && isValidSlotId(slotId)
         && isValidLeaderboardSlot(incoming(), slotId)
         && isImproveSlotAction();

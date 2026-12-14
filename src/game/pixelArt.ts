@@ -202,6 +202,21 @@ function makeEffectTextures(scene: Phaser.Scene): void {
     g.destroy();
   }
 
+  // Узкая тень мотоциклетного силуэта (корпус + руль) для питбайка
+  if (!scene.textures.exists('bike-shadow')) {
+    const g = scene.make.graphics({}, false);
+    g.fillStyle(0x090b14, 0.24);
+    g.fillRoundedRect(9, 1, 20, 80, 10);
+    g.fillStyle(0x090b14, 0.2);
+    g.fillRoundedRect(1, 18, 36, 9, 4);
+    g.fillStyle(0x090b14, 0.38);
+    g.fillRoundedRect(13, 5, 12, 72, 6);
+    g.fillStyle(0x090b14, 0.26);
+    g.fillRoundedRect(5, 20, 28, 5, 2);
+    g.generateTexture('bike-shadow', 38, 82);
+    g.destroy();
+  }
+
   if (!scene.textures.exists('headlight-beam')) {
     const w = 108;
     const h = 220;

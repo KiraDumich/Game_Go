@@ -1,62 +1,58 @@
-# План телеметрии и аналитики (`ANALYTICS_PLAN`)
+[← На главную (README)](../README.md) · [Плейтесты и UX](PLAYTEST_NOTES.md) · [Производительность](PERFORMANCE_NOTES.md)
 
-Документ описывает схему сбора игровой телеметрии в **«Пиксельных гонках»** на базе **Яндекс Метрики** (счётчик `114791823`) и соответствует фактической реализации в `index.html`, `src/analytics.ts`, `src/main.ts` и игровых сценах.
+# 📊 План телеметрии и аналитики (`ANALYTICS_PLAN`)
+
+> Документ к **ДЗ №5 (Телеметрия в Яндекс Метрике)** — соответствует фактической реализации в `index.html`, `src/analytics.ts`, `src/main.ts` и игровых сценах.
 
 ---
 
 ## 1. Инструмент и схема подключения
 
-- **Сервис:** Яндекс Метрика.
-- **Номер счётчика:** `114791823` (задан по умолчанию в `DEFAULT_COUNTER_ID` в `src/analytics.ts` и может быть переопределён через переменную окружения `VITE_YANDEX_METRIKA_ID`, описанную в `.env.example`).
-- **Подключение в `index.html`:** встроен стандартный асинхронный загрузчик `https://mc.yandex.ru/metrika/tag.js` с параметрами `clickmap: true`, `trackLinks: true`, `accurateTrackBounce: true`, `webvisor: true` и `<noscript>`-пикселем.
-- **Безопасная инициализация в коде (`src/analytics.ts`, `src/main.ts`):** функция `initYandexMetrika()` проверяет, был ли счётчик уже инициализирован из `index.html`, и при необходимости подключает его программно без двойного запуска.
-- **Отказоустойчивость:** все события отправляются через единую обёртку `track(event, params)`:
-  - автоматически добавляет параметр `game_version: '1.0.0'`;
-  - проверяет наличие глобальной функции `window.ym`;
-  - оборачивает вызов `ym(COUNTER_ID, 'reachGoal', event, payload)` в `try/catch`, поэтому блокировщики рекламы (AdBlock) или отсутствие сети не влияют на работу игры;
-  - в режиме разработки (`import.meta.env.DEV`) дублирует все отправляемые события в консоль браузера с префиксом `[analytics]`.
+- **Сервис:** Яндекс Метрика · **Счётчик:** `114791823` (`DEFAULT_COUNTER_ID` в `src/analytics.ts`, переопределяется через `VITE_YANDEX_METRIKA_ID` в `.env.example`).
+- **Подключение в `index.html`:** стандартный асинхронный скрипт `https://mc.yandex.ru/metrika/tag.js` (`clickmap`, `trackLinks`, `accurateTrackBounce`, `webvisor` + `<noscript>`-пиксель), обёрнутый в `try / catch`.
+- **Защита от двойного запуска:** `initYandexMetrika()` в `src/analytics.ts` проверяет, инициализирован ли счётчик в `index.html`, и не дублирует вызов.
+- **Отказоустойчивая отправка (`track(event, params)`):**
+  - автоматически добавляет `game_version: '1.0.0'`;
+  - в режиме разработки (`import.meta.env.DEV`) логирует события в консоль с префиксом `[analytics]`;
+  - проверяет `typeof window.ym === 'function'` и оборачивает `ym(COUNTER_ID, 'reachGoal', event, data)` в `try / catch`, поэтому блокировщики рекламы и сбои сети не влияют на игру.
 
 ---
 
 ## 2. Карта событий (`reachGoal`)
 
-| Событие (JS-цель) | Когда отправляется | Параметры события | Файл вызова |
-|---|---|---|---|
-| `nickname_saved` | Игрок сохранил новый или изменил существующий никнейм | `device` (`mobile` \| `desktop`), `is_rename` (`boolean`), `game_version` | `src/game/MenuScene.ts` |
-| `car_selected` | Игрок выбрал машину в гараже | `car_id`, `car_name`, `changed` (`boolean`), `action`, `device`, `game_version` | `src/game/ShopScene.ts` |
-| `race_start` | Фактический старт заезда после обратного отсчёта `3–2–1–GO!` | `level` (`1..5`), `car_id`, `device`, `game_version` | `src/game/GameScene.ts` |
-| `nitro_used` | Активация ускорения нитро во время заезда | `level`, `phase` (`1` \| `2`), `device`, `game_version` | `src/game/GameScene.ts` |
-| `phase_2_reached` | Игрок доехал до середины трассы и перешёл в вечернюю Фазу 2 | `level`, `lives_left`, `device`, `game_version` | `src/game/GameScene.ts` |
-| `level_finish` | Успешное пересечение финишной черты | `level`, `time_sec`, `lives_left`, `car_id`, `device`, `game_version` | `src/game/GameScene.ts` |
-| `game_over` | Потеря всех жизней во время заезда | `level`, `phase`, `progress_pct` (`0..100`), `obstacle` (`cone` \| `car` \| `roadworks`), `device`, `game_version` | `src/game/GameScene.ts` |
-| `restart` | Повторный запуск уровня (с паузы, финиша или экрана поражения) | `from` (`pause` \| `win` \| `gameover`), `level`, `device`, `game_version` | `src/game/GameScene.ts` |
+| № | JS-цель (событие) | Триггер отправки | Передаваемые параметры | Файл вызова |
+|---|---|---|---|---|
+| 1 | `nickname_saved` | Сохранение или смена никнейма | `device`, `is_rename`, `game_version` | `src/game/MenuScene.ts` |
+| 2 | `car_selected` | Подтверждение выбора машины в гараже | `car_id`, `car_name`, `changed`, `action`, `device`, `game_version` | `src/game/ShopScene.ts` |
+| 3 | `race_start` | Старт заезда после отсчёта `3–2–1–GO!` | `level`, `car_id`, `device`, `game_version` | `src/game/GameScene.ts` |
+| 4 | `nitro_used` | Активация ускорения нитро | `level`, `phase`, `device`, `game_version` | `src/game/GameScene.ts` |
+| 5 | `phase_2_reached` | Вход в вечернюю Фазу 2 на середине трассы | `level`, `lives_left`, `device`, `game_version` | `src/game/GameScene.ts` |
+| 6 | `level_finish` | Пересечение финишной черты | `level`, `time_sec`, `lives_left`, `car_id`, `device`, `game_version` | `src/game/GameScene.ts` |
+| 7 | `game_over` | Потеря всех 3 жизней | `level`, `phase`, `progress_pct`, `obstacle`, `device`, `game_version` | `src/game/GameScene.ts` |
+| 8 | `restart` | Повторный запуск уровня (`R` или кнопка) | `from` (`pause` \| `win` \| `gameover`), `level`, `device`, `game_version` | `src/game/GameScene.ts` |
+
+> Во всех событиях `device` принимает значение `'mobile'` или `'desktop'`, а `obstacle` в `game_over` — `'cone'`, `'car'` или `'roadworks'`.
 
 ---
 
-## 3. Продуктовые и балансные вопросы, на которые отвечает телеметрия
+## 3. На какие вопросы отвечает телеметрия
 
-1. **Воронка прохождения и сложность уровней:**
-   - Соотношение `race_start` → `phase_2_reached` → `level_finish` и `game_over` по каждому `level` показывает, на каком уровне игроки чаще проигрывают и доходят ли до Фазы 2.
-   - Параметр `progress_pct` в `game_over` показывает, на какой части трассы происходит больше всего аварий.
-2. **Причины поражений:**
-   - Параметр `obstacle` (`cone`, `car`, `roadworks`) в `game_over` выявляет, какой тип препятствий создаёт основную сложность.
-3. **Использование механик и контента:**
-   - `nitro_used` показывает, пользуются ли игроки нитро и на какой фазе.
-   - `car_selected` (`car_id`, `car_name`) показывает популярность машин в гараже.
-4. **Вовлечённость и повторные попытки:**
-   - `restart` с параметром `from` показывает, как часто игроки переигрывают трассу после проигрыша или стараются улучшить рекорд после финиша.
-5. **Сравнение десктопа и мобильных устройств:**
-   - Параметр `device` (`desktop` / `mobile`) во всех событиях позволяет отдельно оценить доходимость и удобство сенсорного управления по сравнению с клавиатурой.
+| Вопрос о продукте и балансе | Какие события и параметры анализируем |
+|---|---|
+| **Где игроки «отваливаются» и какой уровень самый сложный?** | Воронка `race_start` → `phase_2_reached` → `level_finish` vs `game_over` по полю `level` + медианный `progress_pct` при аварии. |
+| **Что чаще всего приводит к аварии?** | Распределение `obstacle` (`cone` / `car` / `roadworks`) в событии `game_over`. |
+| **Пользуются ли игроки нитро и какие машины популярнее?** | Частота `nitro_used` по `level` и `phase`; распределение `car_id` / `car_name` в `car_selected` и `race_start`. |
+| **Насколько игра вовлекает в повторные попытки?** | Частота `restart` с разбивкой по `from` (повтор после поражения vs попытка побить рекорд после победы). |
+| **Насколько удобно мобильное управление по сравнению с ПК?** | Сравнение доходимости (`level_finish / race_start`) и среднего `time_sec` в разрезе `device: 'mobile'` vs `'desktop'`. |
 
 ---
 
-## 4. Как проверить работу телеметрии вручную
+## 4. Как проверить телеметрию вручную
 
-1. **Локальная проверка (DevTools Console):**
-   - Запустить игру в режиме разработки (`npm run dev`).
-   - Открыть консоль браузера и пройти типовой сценарий: сохранить ник → выбрать машину → начать заезд → нажать нитро → финишировать или столкнуться → нажать рестарт.
-   - В консоли должны появляться сообщения вида `[analytics] race_start { level: 1, car_id: ..., device: ..., game_version: "1.0.0" }`.
-2. **Проверка на опубликованной версии (GitHub Pages):**
-   - Открыть игру с параметром отладки Яндекс Метрики: `https://kiradumich.github.io/Game_Go/?_ym_debug=1`.
-   - Убедиться в консоли браузера, что счётчик `114791823` загружен и фиксирует вызовы `reachGoal` с нужными параметрами (отключить блокировщик рекламы на время проверки).
-   - В интерфейсе Яндекс Метрики (раздел **«Цели»** → JavaScript-события) завести одноимённые идентификаторы целей (`nickname_saved`, `car_selected`, `race_start`, `nitro_used`, `phase_2_reached`, `level_finish`, `game_over`, `restart`) для отображения в отчётах и конверсиях.
+1. **Локально (`npm run dev`):**
+   - Откройте **DevTools → Console** и пройдите сценарий: ввод ника → выбор машины → старт заезда → нитро → финиш или авария → рестарт.
+   - Убедитесь, что появляются логи `[analytics] <event> { ... game_version: "1.0.0" }`.
+2. **На опубликованной версии (GitHub Pages):**
+   - Откройте [`https://kiradumich.github.io/Game_Go/?_ym_debug=1`](https://kiradumich.github.io/Game_Go/?_ym_debug=1) (при отключённом блокировщике рекламы).
+   - В консоли проверьте, что счётчик `114791823` загружен и фиксирует вызовы `reachGoal` с параметрами.
+   - В кабинете Яндекс Метрики (**Цели → JavaScript-событие**) добавьте одноимённые идентификаторы всех 8 целей для построения отчётов и конверсий.

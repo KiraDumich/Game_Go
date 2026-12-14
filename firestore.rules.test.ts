@@ -38,11 +38,12 @@ export const DIRTY_DOZEN_PAYLOADS: DirtyDozenTestCase[] = [
   },
   {
     id: 2,
-    name: 'Unverified email spoofing',
-    operation: 'create',
+    name: 'Unauthenticated update',
+    operation: 'update',
     slotId: 'level_0_place_1',
-    auth: { uid: 'user_bob', email_verified: false },
-    payload: { ...VALID_EXISTING_SLOT, updatedByUid: 'user_bob' },
+    auth: null,
+    existingData: VALID_EXISTING_SLOT,
+    payload: { ...VALID_EXISTING_SLOT, timeMs: 25000 },
     expected: 'PERMISSION_DENIED',
   },
   {

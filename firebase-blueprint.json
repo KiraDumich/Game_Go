@@ -34,7 +34,7 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Firebase Auth UID of the verified player who recorded or shifted this slot."
+          "description": "Firebase Auth UID of the authenticated player (including anonymous session) who recorded or shifted this slot."
         },
         "updatedAt": {
           "type": "string",

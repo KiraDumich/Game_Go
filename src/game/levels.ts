@@ -24,6 +24,7 @@ export type LevelConfig = {
   finishArchKey?: string; // праздничная арка над финишной чертой
   snowfall?: boolean; // лёгкий декоративный снегопад поверх экрана
   musicTrack?: MusicTrackId; // 8-битная фоновая мелодия трассы на Web Audio API
+  alwaysUnlocked?: boolean; // бонусный уровень, который всегда открыт без прохождения предыдущих
   tutorial?: LevelTutorial; // подсказка перед первым стартом уровня
   theme: RoadTheme;
 };
@@ -173,6 +174,7 @@ export const LEVELS: LevelConfig[] = [
     finishArchKey: 'hny_finish_arch',
     snowfall: true,
     musicTrack: 'holiday',
+    alwaysUnlocked: true, // бонусный новогодний уровень всегда открыт
     theme: {
       side: 0xd2e4f0,
       sideDark: 0xb8cfe3,
@@ -201,4 +203,57 @@ export function withPhase2(level: LevelConfig): LevelConfig {
     oncomingLanes: level.oncomingLanes + GAME_CONFIG.phase2ExtraOncomingLanes,
     oncomingSpeed: Math.max(level.oncomingSpeed, GAME_CONFIG.phase2MinOncomingSpeed),
   };
+}
+
+// --- Прогресс открытия уровней (локально в браузере) ---
+const LEVEL_PROGRESS_STORAGE_KEY = 'pixel-race-max-unlocked-level';
+let memoryMaxUnlockedLevel = 0;
+
+/** Наибольший индекс сюжетного уровня, открытого игроком (по умолчанию 0 — открыт Уровень 1). */
+export function loadMaxUnlockedLevel(): number {
+  let stored = 0;
+  try {
+    const raw = window.localStorage.getItem(LEVEL_PROGRESS_STORAGE_KEY);
+    const parsed = raw !== null ? Number.parseInt(raw, 10) : 0;
+    if (Number.isFinite(parsed) && parsed > 0) {
+      stored = Math.min(parsed, LEVELS.length - 1);
+    }
+  } catch {
+    // localStorage может быть недоступен в приватном режиме — используем прогресс сессии
+  }
+  memoryMaxUnlockedLevel = Math.max(memoryMaxUnlockedLevel, stored);
+  return memoryMaxUnlockedLevel;
+}
+
+/** Открыт ли уровень: первый, бонусный (`alwaysUnlocked`) или уже пройден предыдущий. */
+export function isLevelUnlocked(levelIndex: number): boolean {
+  const level = LEVELS[levelIndex];
+  if (!level) return false;
+  if (levelIndex <= 0 || level.alwaysUnlocked) return true;
+  return levelIndex <= loadMaxUnlockedLevel();
+}
+
+/**
+ * Отмечает прохождение уровня и открывает следующий сюжетный уровень.
+ * Бонусные уровни (`alwaysUnlocked`) не блокируются и не открывают сюжетные трассы.
+ * Возвращает индекс впервые открытого уровня или `null`, если нового открытия не было.
+ */
+export function unlockNextLevel(completedLevelIndex: number): number | null {
+  const completed = LEVELS[completedLevelIndex];
+  if (!completed || completed.alwaysUnlocked) return null;
+
+  const nextIndex = completedLevelIndex + 1;
+  const nextLevel = LEVELS[nextIndex];
+  if (!nextLevel || nextLevel.alwaysUnlocked) return null;
+
+  const currentMax = loadMaxUnlockedLevel();
+  if (nextIndex <= currentMax) return null;
+
+  memoryMaxUnlockedLevel = nextIndex;
+  try {
+    window.localStorage.setItem(LEVEL_PROGRESS_STORAGE_KEY, String(nextIndex));
+  } catch {
+    // localStorage недоступен — прогресс сохранится в памяти до перезагрузки
+  }
+  return nextIndex;
 }

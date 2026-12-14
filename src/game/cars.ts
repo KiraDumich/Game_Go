@@ -1,6 +1,10 @@
 import Phaser from 'phaser';
+import bolidSelectUrl from '../assets/cars/car_bolid_select.png';
+import bolidTopUrl from '../assets/cars/car_bolid_top.png';
 import corollaSelectUrl from '../assets/cars/car_corolla_select.png';
 import corollaTopUrl from '../assets/cars/car_corolla_top.png';
+import foresterSelectUrl from '../assets/cars/car_forester_select.png';
+import foresterTopUrl from '../assets/cars/car_forester_top.png';
 import honoSelectUrl from '../assets/cars/car_hono_select.png';
 import honoTopUrl from '../assets/cars/car_hono_top.png';
 import kazeSelectUrl from '../assets/cars/car_kaze_select.png';
@@ -9,6 +13,8 @@ import ktmSelectUrl from '../assets/cars/car_ktm_select.png';
 import ktmTopUrl from '../assets/cars/car_ktm_top.png';
 import kuroSelectUrl from '../assets/cars/car_kuro_select.png';
 import kuroTopUrl from '../assets/cars/car_kuro_top.png';
+import leogelikSelectUrl from '../assets/cars/car_leogelik_select.png';
+import leogelikTopUrl from '../assets/cars/car_leogelik_top.png';
 import nxSelectUrl from '../assets/cars/car_nx_select.png';
 import nxTopUrl from '../assets/cars/car_nx_top.png';
 import pinktankSelectUrl from '../assets/cars/car_pinktank_select.png';
@@ -21,6 +27,8 @@ import silviaSelectUrl from '../assets/cars/car_silvia_select.png';
 import silviaTopUrl from '../assets/cars/car_silvia_top.png';
 import { carTextureKey } from './pixelArt';
 
+export const BOLIDE_SPEED_BONUS_KMH = 30;
+
 export type CarInfo = {
   id: string;
   name: string;
@@ -32,65 +40,71 @@ export type CarInfo = {
   selectKey?: string; // вид 3/4 для гаража
   selectUrl?: string;
   selectScale?: number; // множитель к базовому масштабу 3/4-превью (1 для 64px спрайтов)
+  shadowKey?: 'car-shadow' | 'bike-shadow'; // форма тени под машиной (по умолчанию прямоугольная car-shadow)
+  speedBonusKmh?: number; // бонус к максимальной скорости на всех трассах, км/ч
 };
 
 export const CARS: CarInfo[] = [
   {
     id: 'classic',
-    name: 'Aka Classic',
-    description: 'Старая добрая\nкрасная машинка',
+    name: 'Жига-Пиксель',
+    description: 'Старая добрая\nкрасная классика',
     price: 0,
     topKey: carTextureKey('player'),
     topScale: 1.25, // 40×64 → 50×80, как машины соперников
   },
   {
     id: 'kaze',
-    name: 'Kaze CR',
-    description: 'Городской кроссовер\nцвета мокрого асфальта',
+    name: 'Космолёт КР',
+    description: 'Серебристый кроссовер\nпрямо из будущего',
     price: 0,
     topKey: 'car-kaze-top',
     topUrl: kazeTopUrl,
-    topScale: 2.5, // ~18×36 → ~45×90, примерно как машины соперников (50×80)
+    topScale: 1, // 44×90 в 1:1 пиксельном масштабе
     selectKey: 'car-kaze-select',
     selectUrl: kazeSelectUrl,
+    selectScale: 0.24,
   },
   {
     id: 'raijin',
-    name: 'Raijin MK4',
-    description: 'Белое спорткупе\nс большим спойлером',
+    name: 'Супчик Турбо',
+    description: 'Белое купе со скамейкой\nна багажнике',
     price: 0,
     topKey: 'car-raijin-top',
     topUrl: raijinTopUrl,
-    topScale: 2.5, // ~18×36 → ~45×90, примерно как машины соперников (50×80)
+    topScale: 1, // 44×90
     selectKey: 'car-raijin-select',
     selectUrl: raijinSelectUrl,
+    selectScale: 0.24,
   },
   {
     id: 'kuro',
-    name: 'Kuro Boss',
-    description: 'Чёрный маслкар\nс компрессором на капоте',
+    name: 'Бешеный Конь',
+    description: 'Чёрный маслкар\nс пылесосом на капоте',
     price: 0,
     topKey: 'car-kuro-top',
     topUrl: kuroTopUrl,
-    topScale: 2.5, // ~18×36 → ~45×90, примерно как машины соперников (50×80)
+    topScale: 1, // 41×90
     selectKey: 'car-kuro-select',
     selectUrl: kuroSelectUrl,
+    selectScale: 0.23,
   },
   {
     id: 'hono',
-    name: 'Hono F4',
+    name: 'Феррашка 404',
     description: 'Красный суперкар\nс огромным антикрылом',
     price: 0,
     topKey: 'car-hono-top',
     topUrl: honoTopUrl,
-    topScale: 2.5, // ~18×36 → ~45×90, примерно как машины соперников (50×80)
+    topScale: 1, // 44×90
     selectKey: 'car-hono-select',
     selectUrl: honoSelectUrl,
+    selectScale: 0.24,
   },
   {
     id: 'lexus-nx',
-    name: 'Lexus NX',
-    description: 'Белый городской кроссовер\nс дерзкой решёткой',
+    name: 'Лёхус Бизнес',
+    description: 'Белый кроссовер\nс дерзкой решёткой',
     price: 0,
     topKey: 'car-nx-top',
     topUrl: nxTopUrl,
@@ -101,8 +115,8 @@ export const CARS: CarInfo[] = [
   },
   {
     id: 'corolla',
-    name: 'Toyota Corolla',
-    description: 'Классический белый седан\nна каждый день',
+    name: 'Королёва Дач',
+    description: 'Неубиваемый седан\nна каждый день',
     price: 0,
     topKey: 'car-corolla-top',
     topUrl: corollaTopUrl,
@@ -113,7 +127,7 @@ export const CARS: CarInfo[] = [
   },
   {
     id: 'pink-tank',
-    name: 'Pink Tank',
+    name: 'Барби-Танк',
     description: 'Розовый боевой танк\nдля королевы трассы',
     price: 0,
     topKey: 'car-pinktank-top',
@@ -125,8 +139,8 @@ export const CARS: CarInfo[] = [
   },
   {
     id: 'silvia-s15',
-    name: 'Silvia S15',
-    description: 'Синее дрифт-купе\nс задним спойлером',
+    name: 'Слива Боком',
+    description: 'Синее дрифт-купе,\nедет только боком',
     price: 0,
     topKey: 'car-silvia-top',
     topUrl: silviaTopUrl,
@@ -137,8 +151,8 @@ export const CARS: CarInfo[] = [
   },
   {
     id: 'ktm-cross',
-    name: 'KTM Cross',
-    description: 'Оранжевый кроссовый байк\nна зубастых шинах',
+    name: 'Рыжий Тырчик',
+    description: 'Дерзкий питбайк\nна зубастых шинах',
     price: 0,
     topKey: 'car-ktm-top',
     topUrl: ktmTopUrl,
@@ -146,17 +160,55 @@ export const CARS: CarInfo[] = [
     selectKey: 'car-ktm-select',
     selectUrl: ktmSelectUrl,
     selectScale: 0.24,
+    shadowKey: 'bike-shadow',
   },
   {
     id: 'lexus-rx',
-    name: 'Lexus RX',
-    description: 'Серебристый кроссовер\nс плавным ходом',
+    name: 'Лёхус-Диван',
+    description: 'Мягкий серебристый\nкроссовер на чилле',
     price: 0,
     topKey: 'car-rx-top',
     topUrl: rxTopUrl,
     topScale: 1, // 45×90
     selectKey: 'car-rx-select',
     selectUrl: rxSelectUrl,
+    selectScale: 0.24,
+  },
+  {
+    id: 'leo-gelik',
+    name: 'Лео-Гелик',
+    description: 'Леопардовый куб\nна стиле и пафосе',
+    price: 0,
+    topKey: 'car-leogelik-top',
+    topUrl: leogelikTopUrl,
+    topScale: 1, // 45×90
+    selectKey: 'car-leogelik-select',
+    selectUrl: leogelikSelectUrl,
+    selectScale: 0.23,
+  },
+  {
+    id: 'f1-bolid',
+    name: 'Болид Ракета',
+    description: 'Гоночный болид\n+30 км/ч на всех трассах',
+    price: 0,
+    topKey: 'car-bolid-top',
+    topUrl: bolidTopUrl,
+    topScale: 1, // 42×94
+    selectKey: 'car-bolid-select',
+    selectUrl: bolidSelectUrl,
+    selectScale: 0.24,
+    speedBonusKmh: BOLIDE_SPEED_BONUS_KMH,
+  },
+  {
+    id: 'white-forester',
+    name: 'Белый Лесник',
+    description: 'Уютный универсал\nдля леса и трассы',
+    price: 0,
+    topKey: 'car-forester-top',
+    topUrl: foresterTopUrl,
+    topScale: 1, // 44×90
+    selectKey: 'car-forester-select',
+    selectUrl: foresterSelectUrl,
     selectScale: 0.24,
   },
 ];
