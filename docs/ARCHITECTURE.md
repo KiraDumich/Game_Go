@@ -1,4 +1,4 @@
-[← На главную (README)](../README.md) · [Журнал 32 итераций](README.md) · [Ответы к практике 2](PRACTICE_2_ANSWERS.md)
+[← На главную (README)](../README.md) · [Журнал 41 итерации](README.md) · [Ответы к практике 2](PRACTICE_2_ANSWERS.md)
 
 # 🏗️ Архитектура «Пиксельных гонок»
 
@@ -20,19 +20,19 @@ flowchart LR
   subgraph START["1 · Запуск и сервисы"]
     main["main.ts<br/>шрифты, старт сервисов"] --> config["config.ts<br/>Phaser + resize"]
     main -.-> analytics["analytics.ts<br/>Яндекс Метрика (track)"]
-    main -.-> lb["leaderboard.ts + firebase.ts<br/>Топ-3 (Firestore + Google Auth)"]
+    main -.-> lb["leaderboard.ts + firebase.ts<br/>Топ-3 (Firestore + локальный кэш)"]
   end
 
   subgraph SCENES["2 · Сцены Phaser"]
     Menu["MenuScene<br/>главный экран, правила,<br/>рекорды, тренажёр"]
-    Shop["ShopScene<br/>гараж (11 машин)"]
+    Shop["ShopScene<br/>гараж (15 машин)"]
     Game["GameScene<br/>гонка, трафик, HUD, кокпит"]
   end
 
   subgraph DATA["3 · Баланс и данные"]
     Conf["gameConfig.ts<br/>GAME_CONFIG"]
     Levels["levels.ts<br/>5 уровней + Фаза 2"]
-    Cars["cars.ts<br/>11 машин игрока"]
+    Cars["cars.ts<br/>15 машин игрока"]
     Mob["mobileControls.ts<br/>ПК / портретный телефон"]
   end
 
@@ -72,17 +72,17 @@ flowchart LR
 | Модуль | Ответственность |
 |---|---|
 | `src/main.ts`, `src/game/config.ts` | Инициализация шрифтов (`Unbounded`, `Exo 2`), запуск Phaser, адаптивный `resize`, подключение сервисов |
-| `src/game/MenuScene.ts` | Главный экран: 5 карточек уровней, вкладки «Рекорды», «Правила», «Help + тренажёр», вход в Google и смена ника |
-| `src/game/ShopScene.ts` | Гараж: витрина из 11 машин, листание стрелками и свайпом, сохранение выбора |
+| `src/game/MenuScene.ts` | Главный экран: 5 карточек уровней (последовательное открытие 1→4 + бонус 5), вкладки «Рекорды», «Правила», «Help + тренажёр» и смена ника |
+| `src/game/ShopScene.ts` | Гараж: витрина из 15 машин, листание стрелками и свайпом, сохранение выбора |
 | `src/game/GameScene.ts` | Основная гонка: управление (клавиатура + сенсорные кнопки), трафик с поворотниками, занос на льду, фазы, финиш, HUD |
 | `src/game/gameConfig.ts` | Единый объект `GAME_CONFIG` со всеми параметрами баланса (скорость, нитро, жизни, Фаза 2, лёд, дорожные работы) |
-| `src/game/levels.ts` | Конфигурация 5 уровней (Шоссе, Пустыня, Ремонт, Зима, Новый год) и функция `withPhase2()` |
-| `src/game/cars.ts` | Каталог 11 машин (`*_top.png` и `*_select.png`), масштабирование и общая загрузка `loadCarAssets()` |
-| `src/game/pixelArt.ts` | Процедурная генерация текстур в кэш Phaser: полотно дороги, бордюры, фары, поворотники, конусы, базовые машины |
+| `src/game/levels.ts` | Конфигурация 5 уровней (Шоссе, Пустыня, Ремонт, Зима, Новый год), прогресс открытия и функция `withPhase2()` |
+| `src/game/cars.ts` | Каталог 15 машин (`*_top.png` и `*_select.png`), бонус скорости болида, узкая тень питбайка и `loadCarAssets()` |
+| `src/game/pixelArt.ts` | Процедурная генерация текстур в кэш Phaser: полотно дороги, бордюры, тени, фары, поворотники, конусы, базовые машины |
 | `src/game/roadworks.ts`, `buildings.ts`, `roadDecals.ts` | Участки дорожных работ, 5 наборов придорожных построек, детали асфальта, лёд/снег и конфетти |
 | `src/game/soundEffects.ts` | Процедурный звук на Web Audio API: SFX (нитро, тормоз, лёд, удары), UI-клики и 3 8-битные мелодии |
 | `src/game/mobileControls.ts` | Разделение режимов экрана по ориентации: горизонтальный ПК (`960×640`) и портретный телефон (`540 × [820..1180]`) |
-| `src/game/leaderboard.ts`, `firebase.ts`, `authModal.ts`, `nicknameModal.ts` | Общая онлайн-таблица Топ-3 (15 слотов Firestore), Google Auth с нативной модалкой, локальный кэш и ввод ника |
+| `src/game/leaderboard.ts`, `firebase.ts`, `nicknameModal.ts` | Таблица Топ-3 (онлайн-чтение 15 слотов Firestore + постоянное локальное сохранение) и окно ника с пропуском |
 | `src/analytics.ts` | Единая отказоустойчивая обёртка `track()` для Яндекс Метрики (`114791823`, 8 JS-событий) |
 
 ---

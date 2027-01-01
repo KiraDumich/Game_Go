@@ -39,10 +39,10 @@ export type LevelTutorial = {
 export const LEVELS: LevelConfig[] = [
   {
     name: 'Уровень 1 — Загородное шоссе',
-    length: 11000,
-    maxSpeed: 350, // 140 км/ч (с нитро до 175 км/ч)
+    length: 36000, // ~1 мин 43 с на максималке (2 мин в спокойном темпе)
+    maxSpeed: 350, // 140 км/ч (с нитро до 215 км/ч)
     accelerationFactor: 1,
-    spawnGap: 240,
+    spawnGap: 260,
     coneChance: 0.45,
     trafficMinSpeed: 130,
     trafficMaxSpeed: 210,
@@ -62,15 +62,15 @@ export const LEVELS: LevelConfig[] = [
   },
   {
     name: 'Уровень 2 — Пустынная трасса',
-    length: 15500,
-    maxSpeed: 375, // 150 км/ч (фаза 2: 165 км/ч, с нитро до 180 км/ч)
-    accelerationFactor: 0.65, // разгон плавнее
-    spawnGap: 240, // препятствия так же редко, как на 1-м уровне
-    coneChance: 0.3,
-    trafficMinSpeed: 150,
-    trafficMaxSpeed: 240,
+    length: 42000, // ~1 мин 47 с на максималке; Фаза 2 с 50% (21 000 px ≈ 56 с)
+    maxSpeed: 375, // 150 км/ч (фаза 2: 165 км/ч, с нитро до 215 км/ч)
+    accelerationFactor: 0.9, // плавный, но отзывчивый разгон
+    spawnGap: 320, // в Фазе 1 свободнее, чтобы стабильно доходить до 50%; в Фазе 2 сжимается на 40% до 192
+    coneChance: 0.4,
+    trafficMinSpeed: 145,
+    trafficMaxSpeed: 230,
     oncomingLanes: 2, // обе полосы за двойной сплошной
-    oncomingSpeed: 150,
+    oncomingSpeed: 120, // в Фазе 2 встречка ускоряется до 190 (GAME_CONFIG.phase2MinOncomingSpeed)
     roadworks: 0,
     phase2: true, // вторая волна (вечер) с середины трассы — только на этом уровне
     buildings: 'desert',
@@ -85,23 +85,23 @@ export const LEVELS: LevelConfig[] = [
   },
   {
     name: 'Уровень 3 — Ремонт трассы',
-    length: 15500,
-    maxSpeed: 375, // 150 км/ч (с нитро до 180 км/ч)
+    length: 48000, // ~2 мин 08 с на максималке
+    maxSpeed: 375, // 150 км/ч (с нитро до 215 км/ч)
     accelerationFactor: 1,
-    spawnGap: 220,
+    spawnGap: 255,
     coneChance: 0.35,
     trafficMinSpeed: 140,
     trafficMaxSpeed: 230,
     oncomingLanes: 2, // обе полосы за двойной сплошной
-    oncomingSpeed: 180,
-    roadworks: 3,
+    oncomingSpeed: 175,
+    roadworks: 5,
     phase2: false,
     buildings: 'industrial',
     musicTrack: 'arcade',
     tutorial: {
       title: 'ДОРОЖНЫЕ РАБОТЫ',
       text:
-        'На этой трассе три участка ремонта.\n' +
+        'На этой трассе пять участков ремонта.\n' +
         'Знак и жёлтая стрелка заранее предупреждают:\n' +
         'впереди перекрыта полоса — перестройся туда,\n' +
         'куда показывает стрелка.\n\n' +
@@ -121,10 +121,10 @@ export const LEVELS: LevelConfig[] = [
   },
   {
     name: 'Уровень 4 — Зимняя трасса',
-    length: 15500,
+    length: 50000, // ~2 мин 15 с на максималке
     maxSpeed: 370, // 148 км/ч
     accelerationFactor: 0.9,
-    spawnGap: 245,
+    spawnGap: 265,
     coneChance: 0.35,
     trafficMinSpeed: 140,
     trafficMaxSpeed: 225,
@@ -157,10 +157,10 @@ export const LEVELS: LevelConfig[] = [
   },
   {
     name: 'Уровень 5 — Новогодняя трасса',
-    length: 13500,
+    length: 44000, // ~2 мин 02 с на максималке
     maxSpeed: 360, // 144 км/ч — спокойный праздничный темп
     accelerationFactor: 1,
-    spawnGap: 255,
+    spawnGap: 270,
     coneChance: 0.45,
     trafficMinSpeed: 135,
     trafficMaxSpeed: 215,

@@ -99,6 +99,8 @@ const NITRO_BAR_WIDTH = 172;
 const NITRO_BAR_HEIGHT = 18;
 const SPEED_BAR_WIDTH = 172;
 const BRAKE_SOUND_MIN_SPEED = 45; // минимальная скорость (px/с), с которой слышен визг тормозов
+const FIRST_RUN_HINT_STORAGE_KEY = 'pixel-race-controls-hint-seen';
+const FIRST_RUN_HINT_HOLD_MS = 4500; // сколько мс после «GO!» держится стартовая подсказка управления
 
 type ObstacleSprite = Phaser.GameObjects.Image | Phaser.GameObjects.Sprite;
 
@@ -218,6 +220,9 @@ export class GameScene extends Phaser.Scene {
   private centerText!: Phaser.GameObjects.Text;
   private resultButtons: Phaser.GameObjects.GameObject[] = [];
   private phaseBanner!: Phaser.GameObjects.Text;
+  private levelAccentBar?: Phaser.GameObjects.Rectangle;
+  private phaseHudText?: Phaser.GameObjects.Text;
+  private firstRunHint?: Phaser.GameObjects.Container;
   private pauseOverlay!: Phaser.GameObjects.Container;
   private helpOverlay!: Phaser.GameObjects.Container;
   private tutorialPanel?: Phaser.GameObjects.Container;
@@ -339,6 +344,9 @@ export class GameScene extends Phaser.Scene {
     this.lateralVelocity = 0;
     this.lastSlipPatch = undefined;
     this.tutorialPanel = undefined;
+    this.levelAccentBar = undefined;
+    this.phaseHudText = undefined;
+    this.firstRunHint = undefined;
     this.resultButtons = [];
     this.isMobileUi = isMobileScene(this);
     this.isPortrait = isPortraitScene(this);
@@ -614,9 +622,63 @@ export class GameScene extends Phaser.Scene {
       .setDepth(25)
       .setVisible(false);
 
+    this.createFirstRunControlsHint();
     this.createPauseOverlay();
     this.createHelpOverlay();
     this.updateHud(this.time.now);
+  }
+
+  private hasSeenFirstRunHint(): boolean {
+    if (this.registry.get('firstRunHintShown')) return true;
+    try {
+      return window.localStorage.getItem(FIRST_RUN_HINT_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  private markFirstRunHintSeen(): void {
+    this.registry.set('firstRunHintShown', true);
+    try {
+      window.localStorage.setItem(FIRST_RUN_HINT_STORAGE_KEY, '1');
+    } catch {
+      // без localStorage подсказка всё равно не повторится в текущей сессии
+    }
+  }
+
+  /** В первом заезде показываем компактную памятку управления прямо поверх трассы (на отсчёте и первые секунды). */
+  private createFirstRunControlsHint(): void {
+    if (this.hasSeenFirstRunHint()) return;
+    const { width, height } = this.scale;
+    const boxW = this.isPortrait ? width - 32 : 520;
+    const boxH = this.isPortrait ? 66 : 64;
+    const y = this.isPortrait ? height / 2 + 78 : height / 2 + 86;
+
+    const bg = this.add
+      .rectangle(width / 2, y, boxW, boxH, 0x0f1424, 0.92)
+      .setStrokeStyle(2, 0xfee761, 0.9);
+    const topLine = this.add.rectangle(width / 2, y - boxH / 2 + 2, boxW, 3, 0xfee761);
+    const title = this.add
+      .text(width / 2, y - 16, 'УПРАВЛЕНИЕ В ЗАЕЗДЕ', {
+        ...DISPLAY_FONT,
+        fontSize: this.isPortrait ? '10px' : '11px',
+        color: '#fee761',
+      })
+      .setOrigin(0.5);
+    const bodyText = this.isMobileUi
+      ? 'Слева: ▲ ГАЗ и ⚡ НИТРО   ·   Справа: ◄ ► РУЛЬ'
+      : '↑/W газ  ·  ↓/S тормоз  ·  ←→/AD руль  ·  Space нитро  ·  Esc пауза';
+    const body = this.add
+      .text(width / 2, y + 10, bodyText, {
+        ...UI_FONT,
+        fontSize: this.isPortrait ? '13px' : '14px',
+        color: '#ffffff',
+        align: 'center',
+        wordWrap: { width: boxW - 24 },
+      })
+      .setOrigin(0.5);
+
+    this.firstRunHint = this.add.container(0, 0, [bg, topLine, title, body]).setDepth(21);
   }
 
   /** Компактный верхний HUD для вертикального (портретного) телефона — дорога открыта на всю ширину. */
@@ -632,7 +694,7 @@ export class GameScene extends Phaser.Scene {
 
     // 1. Уровень, время и рекорд (слева сверху)
     this.add.rectangle(10, topY, leftW, cardH, 0x0f1424, 0.88).setOrigin(0, 0).setStrokeStyle(1, 0x3b4a6e).setDepth(9);
-    this.add.rectangle(10, topY, leftW, 3, 0xfee761).setOrigin(0, 0).setDepth(10);
+    this.levelAccentBar = this.add.rectangle(10, topY, leftW, 3, 0xfee761).setOrigin(0, 0).setDepth(10);
 
     const [levelBadge] = this.level.name.split(' — ');
     this.add
@@ -642,6 +704,16 @@ export class GameScene extends Phaser.Scene {
         color: '#fee761',
       })
       .setDepth(10);
+    if (this.level.phase2) {
+      this.phaseHudText = this.add
+        .text(10 + leftW - 10, topY + 10, 'ФАЗА 1', {
+          ...DISPLAY_FONT,
+          fontSize: '9px',
+          color: '#94a3b8',
+        })
+        .setOrigin(1, 0)
+        .setDepth(10);
+    }
     this.timeText = this.add
       .text(20, topY + 28, '0:00.0', {
         ...DISPLAY_FONT,
@@ -756,7 +828,7 @@ export class GameScene extends Phaser.Scene {
       .setOrigin(0, 0)
       .setStrokeStyle(1, 0x3b4a6e, 0.9)
       .setDepth(9);
-    this.add.rectangle(12, 12, 200, 3, 0xfee761).setOrigin(0, 0).setDepth(10);
+    this.levelAccentBar = this.add.rectangle(12, 12, 200, 3, 0xfee761).setOrigin(0, 0).setDepth(10);
 
     const [levelBadge, trackTitle] = this.level.name.split(' — ');
     this.add
@@ -766,6 +838,16 @@ export class GameScene extends Phaser.Scene {
         color: '#fee761',
       })
       .setDepth(10);
+    if (this.level.phase2) {
+      this.phaseHudText = this.add
+        .text(200, 22, 'ФАЗА 1', {
+          ...DISPLAY_FONT,
+          fontSize: '10px',
+          color: '#94a3b8',
+        })
+        .setOrigin(1, 0)
+        .setDepth(10);
+    }
     this.add
       .text(24, 38, trackTitle ?? '', {
         ...DISPLAY_FONT,
@@ -1771,6 +1853,20 @@ export class GameScene extends Phaser.Scene {
     this.state = 'racing';
     this.forgetKeyPresses(); // Space, нажатый на отсчёте, не включает нитро на старте
     this.centerText.setVisible(false);
+    if (this.firstRunHint) {
+      this.markFirstRunHintSeen();
+      const hint = this.firstRunHint;
+      this.tweens.add({
+        targets: hint,
+        alpha: 0,
+        delay: FIRST_RUN_HINT_HOLD_MS,
+        duration: 600,
+        onComplete: () => {
+          hint.destroy();
+          if (this.firstRunHint === hint) this.firstRunHint = undefined;
+        },
+      });
+    }
     this.showPopup(this.scale.width / 2, this.scale.height / 2, 'GO!', '#63c74d');
     if (this.level.musicTrack) {
       raceSfx.startMusic(this.level.musicTrack);
@@ -2906,6 +3002,13 @@ export class GameScene extends Phaser.Scene {
       }
     }
 
+    // постоянный индикатор «★ ФАЗА 2» в HUD, чтобы состояние было видно в любой момент после 50%
+    this.levelAccentBar?.setFillStyle(0xfeae34);
+    if (this.phaseHudText) {
+      this.phaseHudText.setText('★ ФАЗА 2').setColor('#feae34').setScale(1.22);
+      this.tweens.add({ targets: this.phaseHudText, scale: 1, duration: 280, ease: 'Back.Out' });
+    }
+
     // надпись «ФАЗА 2» выпрыгивает, держится и исчезает
     this.phaseBanner.setVisible(true).setAlpha(1).setScale(0.5);
     this.tweens.add({ targets: this.phaseBanner, scale: 1, duration: 300, ease: 'Back.Out' });
@@ -2981,12 +3084,14 @@ export class GameScene extends Phaser.Scene {
       recordLine = `НОВЫЙ ОНЛАЙН-РЕКОРД! 1 место (${nickname})`;
     } else if (saved.status === 'saved' && saved.rank !== null) {
       recordLine = `ОНЛАЙН ТОП-3: ${saved.rank} место (${nickname})`;
-    } else if (saved.status === 'auth-disabled') {
-      recordLine = `Онлайн-запись ждёт включения Anonymous Auth в Firebase`;
+    } else if (saved.status === 'saved-local' && saved.rank === 1) {
+      recordLine = `НОВЫЙ РЕКОРД! 1 место (${nickname})`;
+    } else if (saved.status === 'saved-local' && saved.rank !== null) {
+      recordLine = `ТОП-3: ${saved.rank} место (${nickname})`;
     } else if (saved.status === 'error') {
-      recordLine = `Нет связи с онлайн-таблицей · Рекорд: ${formatTime(saved.bestTimeMs)}`;
+      recordLine = `Нет связи с таблицей · Рекорд: ${formatTime(saved.bestTimeMs)}`;
     } else {
-      recordLine = `Онлайн-рекорд уровня: ${formatTime(saved.bestTimeMs)}`;
+      recordLine = `Рекорд уровня: ${formatTime(saved.bestTimeMs)}`;
     }
 
     this.renderFinishCard(runTime, isLastLevel, recordLine, saved.entries);

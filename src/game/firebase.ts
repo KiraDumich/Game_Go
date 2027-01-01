@@ -75,23 +75,42 @@ async function testConnection(): Promise<void> {
 
 void testConnection();
 
-export type OnlineAuthStatus = 'connecting' | 'connected' | 'disabled' | 'error';
+export type OnlineAuthStatus = 'connected' | 'local';
 
-let authStatus: OnlineAuthStatus = 'connecting';
-let anonymousSignInInFlight: Promise<User | null> | null = null;
-const statusListeners = new Set<() => void>();
+let anonymousAuthDisabled = false;
+let anonymousAuthPromise: Promise<User | null> | null = null;
 
-function setAuthStatus(next: OnlineAuthStatus): void {
-  if (authStatus === next) return;
-  authStatus = next;
-  for (const listener of statusListeners) {
-    listener();
-  }
+/**
+ * Ленивый анонимный вход в Firebase Auth для записи онлайн-рекордов без окна Google.
+ * Вызывается только при сохранении рекорда; если провайдер Anonymous выключен в Firebase Console,
+ * запоминает это на текущую сессию и мягко возвращает null для локального сохранения.
+ */
+export async function ensureAnonymousAuth(): Promise<User | null> {
+  if (auth.currentUser) return auth.currentUser;
+  if (anonymousAuthDisabled) return null;
+  if (anonymousAuthPromise) return anonymousAuthPromise;
+
+  anonymousAuthPromise = signInAnonymously(auth)
+    .then((credential) => credential.user)
+    .catch((error: unknown) => {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/admin-restricted-operation' || code === 'auth/operation-not-allowed') {
+        anonymousAuthDisabled = true;
+      }
+      return null;
+    })
+    .finally(() => {
+      anonymousAuthPromise = null;
+    });
+
+  return anonymousAuthPromise;
 }
 
 export function getOnlineAuthStatus(): OnlineAuthStatus {
-  if (auth.currentUser) return 'connected';
-  return authStatus;
+  return auth.currentUser ? 'connected' : 'local';
 }
 
 export function isOnlineSignedIn(): boolean {
@@ -103,56 +122,7 @@ export function getCurrentUser(): User | null {
 }
 
 export function subscribeAuthState(callback: (user: User | null) => void): () => void {
-  const unsubAuth = onAuthStateChanged(auth, (user) => {
-    if (user) {
-      setAuthStatus('connected');
-    }
+  return onAuthStateChanged(auth, (user) => {
     callback(user);
   });
-  const statusCb = () => callback(auth.currentUser);
-  statusListeners.add(statusCb);
-  return () => {
-    unsubAuth();
-    statusListeners.delete(statusCb);
-  };
-}
-
-/**
- * Автоматический анонимный вход Firebase без всплывающих окон и аккаунта Google.
- * Повторно использует сохранённую сессию браузера, если она уже активна.
- */
-export function ensureAnonymousSignIn(): Promise<User | null> {
-  if (auth.currentUser) {
-    setAuthStatus('connected');
-    return Promise.resolve(auth.currentUser);
-  }
-  if (anonymousSignInInFlight) return anonymousSignInInFlight;
-
-  setAuthStatus('connecting');
-  const request = (async (): Promise<User | null> => {
-    try {
-      await auth.authStateReady();
-      if (auth.currentUser) {
-        setAuthStatus('connected');
-        return auth.currentUser;
-      }
-      const credential = await signInAnonymously(auth);
-      setAuthStatus('connected');
-      return credential.user;
-    } catch (error: unknown) {
-      const code = (error as { code?: string } | null)?.code;
-      console.error('Firebase anonymous sign-in error:', error);
-      if (code === 'auth/admin-restricted-operation' || code === 'auth/operation-not-allowed') {
-        setAuthStatus('disabled');
-      } else {
-        setAuthStatus('error');
-      }
-      return null;
-    } finally {
-      anonymousSignInInFlight = null;
-    }
-  })();
-
-  anonymousSignInInFlight = request;
-  return request;
 }

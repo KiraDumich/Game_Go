@@ -15,6 +15,8 @@ import kuroSelectUrl from '../assets/cars/car_kuro_select.png';
 import kuroTopUrl from '../assets/cars/car_kuro_top.png';
 import leogelikSelectUrl from '../assets/cars/car_leogelik_select.png';
 import leogelikTopUrl from '../assets/cars/car_leogelik_top.png';
+import markovnikSelectUrl from '../assets/cars/car_markovnik_select.png';
+import markovnikTopUrl from '../assets/cars/car_markovnik_top.png';
 import nxSelectUrl from '../assets/cars/car_nx_select.png';
 import nxTopUrl from '../assets/cars/car_nx_top.png';
 import pinktankSelectUrl from '../assets/cars/car_pinktank_select.png';
@@ -209,6 +211,18 @@ export const CARS: CarInfo[] = [
     topScale: 1, // 44×90
     selectKey: 'car-forester-select',
     selectUrl: foresterSelectUrl,
+    selectScale: 0.24,
+  },
+  {
+    id: 'markovnik',
+    name: 'Марковник',
+    description: 'Белый самурай,\nлюбит боком и столбы',
+    price: 0,
+    topKey: 'car-markovnik-top',
+    topUrl: markovnikTopUrl,
+    topScale: 1, // 42×90
+    selectKey: 'car-markovnik-select',
+    selectUrl: markovnikSelectUrl,
     selectScale: 0.24,
   },
 ];

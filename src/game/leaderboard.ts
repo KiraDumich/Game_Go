@@ -1,8 +1,8 @@
 import { doc, onSnapshot, runTransaction, serverTimestamp, type DocumentData } from 'firebase/firestore';
 import {
   db,
-  ensureAnonymousSignIn,
-  getOnlineAuthStatus,
+  ensureAnonymousAuth,
+  getCurrentUser,
   handleFirestoreError,
   OperationType,
 } from './firebase';
@@ -26,6 +26,7 @@ const MAX_VALID_TIME_MS = 3600000;
 
 const NICKNAME_STORAGE_KEY = 'pixel-racing-nickname';
 const LEADERBOARD_CACHE_KEY = 'pixel-racing-online-cache-v1';
+const LOCAL_LEADERBOARD_KEY = 'pixel-racing-local-top3-v1';
 
 export type LeaderboardEntry = {
   nickname: string;
@@ -35,7 +36,7 @@ export type LeaderboardEntry = {
 
 type StoredLeaderboard = Record<string, LeaderboardEntry[]>;
 
-export type OnlineSubmitStatus = 'saved' | 'not-top3' | 'auth-disabled' | 'invalid-time' | 'error';
+export type OnlineSubmitStatus = 'saved' | 'saved-local' | 'not-top3' | 'invalid-time' | 'error';
 
 export type RecordResult = {
   status: OnlineSubmitStatus;
@@ -107,9 +108,9 @@ function normalizeEntries(raw: unknown): LeaderboardEntry[] {
   return valid.slice(0, TOP_RECORDS_LIMIT);
 }
 
-function loadCachedBoard(): StoredLeaderboard {
+function loadStoredBoard(storageKey: string): StoredLeaderboard {
   try {
-    const raw = localStorage.getItem(LEADERBOARD_CACHE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return {};
@@ -123,12 +124,68 @@ function loadCachedBoard(): StoredLeaderboard {
   }
 }
 
-function saveCachedBoard(data: StoredLeaderboard): void {
+function saveStoredBoard(storageKey: string, data: StoredLeaderboard): void {
   try {
-    localStorage.setItem(LEADERBOARD_CACHE_KEY, JSON.stringify(data));
+    localStorage.setItem(storageKey, JSON.stringify(data));
   } catch {
     // игнорируем недоступный localStorage
   }
+}
+
+function loadCachedBoard(): StoredLeaderboard {
+  return loadStoredBoard(LEADERBOARD_CACHE_KEY);
+}
+
+function saveCachedBoard(data: StoredLeaderboard): void {
+  saveStoredBoard(LEADERBOARD_CACHE_KEY, data);
+}
+
+let memoryLocalBoard: StoredLeaderboard = loadStoredBoard(LOCAL_LEADERBOARD_KEY);
+
+function mergeTopEntries(first: LeaderboardEntry[], second: LeaderboardEntry[]): LeaderboardEntry[] {
+  const seen = new Set<string>();
+  const combined: LeaderboardEntry[] = [];
+  for (const entry of [...first, ...second]) {
+    const key = `${entry.nickname}|${entry.timeMs}|${entry.carName}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    combined.push(entry);
+  }
+  combined.sort((a, b) => a.timeMs - b.timeMs);
+  return combined.slice(0, TOP_RECORDS_LIMIT);
+}
+
+function saveLocalLevelResult(levelIndex: number, newEntry: LeaderboardEntry): RecordResult {
+  const currentMerged = getLevelLeaderboard(levelIndex);
+  const { targetSlots, insertedRank } = computeImprovedSlots(
+    [currentMerged[0] ?? null, currentMerged[1] ?? null, currentMerged[2] ?? null],
+    newEntry,
+  );
+
+  if (insertedRank === null) {
+    return {
+      status: 'not-top3',
+      rank: null,
+      entries: currentMerged,
+      bestTimeMs: currentMerged[0]?.timeMs,
+    };
+  }
+
+  const key = String(levelIndex);
+  const storedLocal = loadStoredBoard(LOCAL_LEADERBOARD_KEY);
+  const baseLocal = mergeTopEntries(storedLocal[key] ?? [], memoryLocalBoard[key] ?? []);
+  const nextLocal = mergeTopEntries(baseLocal, [newEntry]);
+  memoryLocalBoard = { ...storedLocal, ...memoryLocalBoard, [key]: nextLocal };
+  saveStoredBoard(LOCAL_LEADERBOARD_KEY, memoryLocalBoard);
+  notifyListeners();
+
+  const finalEntries = targetSlots.filter((entry): entry is LeaderboardEntry => entry !== null);
+  return {
+    status: 'saved-local',
+    rank: insertedRank,
+    entries: finalEntries,
+    bestTimeMs: finalEntries[0]?.timeMs,
+  };
 }
 
 function buildBoardFromOnlineSlots(): StoredLeaderboard {
@@ -181,11 +238,10 @@ export function startOnlineLeaderboardSync(): void {
     }
   }
 
-  // Незаметно создаём анонимную сессию Firebase при старте, чтобы рекорды сохранялись без входа в Google
-  void ensureAnonymousSignIn();
+  // Подписка на публичные слоты Firestore работает без авторизации; запись идёт в облако при активной сессии и локально в браузер.
 }
 
-/** Подписка UI на обновления онлайн-таблицы в реальном времени. */
+/** Подписка UI на обновления таблицы рекордов в реальном времени. */
 export function subscribeLeaderboardUpdates(callback: () => void): () => void {
   updateListeners.add(callback);
   return () => {
@@ -193,19 +249,25 @@ export function subscribeLeaderboardUpdates(callback: () => void): () => void {
   };
 }
 
-/** Возвращает не более 3 лучших онлайн-результатов для указанного уровня (0, 1 или 2). */
+/** Возвращает не более 3 лучших результатов уровня (онлайн-слоты Firestore + локальные рекорды браузера). */
 export function getLevelLeaderboard(levelIndex: number): LeaderboardEntry[] {
+  let onlineEntries: LeaderboardEntry[];
   if (onlineSnapshotCount > 0) {
-    const entries: LeaderboardEntry[] = [];
+    onlineEntries = [];
     for (let place = 1; place <= TOP_RECORDS_LIMIT; place++) {
       const entry = onlineSlots[slotDocId(levelIndex, place)];
-      if (entry) entries.push(entry);
+      if (entry) onlineEntries.push(entry);
     }
-    entries.sort((a, b) => a.timeMs - b.timeMs);
-    return entries.slice(0, TOP_RECORDS_LIMIT);
+    onlineEntries.sort((a, b) => a.timeMs - b.timeMs);
+    onlineEntries = onlineEntries.slice(0, TOP_RECORDS_LIMIT);
+  } else {
+    const cached = loadCachedBoard();
+    onlineEntries = normalizeEntries(cached[String(levelIndex)]);
   }
-  const cached = loadCachedBoard();
-  return normalizeEntries(cached[String(levelIndex)]);
+
+  const key = String(levelIndex);
+  const localEntries = mergeTopEntries(loadStoredBoard(LOCAL_LEADERBOARD_KEY)[key] ?? [], memoryLocalBoard[key] ?? []);
+  return mergeTopEntries(onlineEntries, localEntries);
 }
 
 /** Лучшее онлайн-время (#1) для указанного уровня или undefined, если рекордов ещё нет. */
@@ -285,16 +347,23 @@ export async function submitOnlineLevelResult(
 
   const newEntry: LeaderboardEntry = { nickname, timeMs: roundedTime, carName };
 
-  // Автоматически подключаем анонимную сессию Firebase (без окон входа Google)
-  const user = await ensureAnonymousSignIn();
+  // Если онлайн-снимок уже загружен и время заведомо слабее 3-го места, не запускаем лишнюю авторизацию и запись
+  if (onlineSnapshotCount > 0) {
+    const knownOnline: LeaderboardEntry[] = [];
+    for (let place = 1; place <= TOP_RECORDS_LIMIT; place++) {
+      const entry = onlineSlots[slotDocId(levelIndex, place)];
+      if (entry) knownOnline.push(entry);
+    }
+    knownOnline.sort((a, b) => a.timeMs - b.timeMs);
+    if (knownOnline.length >= TOP_RECORDS_LIMIT && roundedTime >= knownOnline[TOP_RECORDS_LIMIT - 1]!.timeMs) {
+      return saveLocalLevelResult(levelIndex, newEntry);
+    }
+  }
+
+  // Пробуем получить активную сессию (включая ленивый Anonymous Auth); если выключен — сохраняем локально в Топ-3
+  const user = getCurrentUser() ?? (await ensureAnonymousAuth());
   if (!user) {
-    const current = getLevelLeaderboard(levelIndex);
-    return {
-      status: getOnlineAuthStatus() === 'disabled' ? 'auth-disabled' : 'error',
-      rank: null,
-      entries: current,
-      bestTimeMs: current[0]?.timeMs,
-    };
+    return saveLocalLevelResult(levelIndex, newEntry);
   }
 
   const uid = user.uid;
@@ -360,15 +429,9 @@ export async function submitOnlineLevelResult(
     try {
       handleFirestoreError(error, OperationType.WRITE, txPath);
     } catch {
-      // ошибка залогирована в формате FirestoreErrorInfo
+      // ошибка залогирована в формате FirestoreErrorInfo; сохраняем рекорд локально, чтобы результат не потерялся
     }
-    const current = getLevelLeaderboard(levelIndex);
-    return {
-      status: 'error',
-      rank: null,
-      entries: current,
-      bestTimeMs: current[0]?.timeMs,
-    };
+    return saveLocalLevelResult(levelIndex, newEntry);
   }
 }
 

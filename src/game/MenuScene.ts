@@ -99,7 +99,7 @@ const LEVEL_MENU_META: LevelMenuMeta[] = [
     accent: 0xfeae34,
     accentHex: '#feae34',
     shortTitle: 'Ремонт трассы',
-    summary: '3 участка ремонта, знаки и тяжёлая техника',
+    summary: '5 участков ремонта, знаки и тяжёлая техника',
   },
   {
     difficulty: 'ЗИМА',
@@ -342,6 +342,15 @@ export class MenuScene extends Phaser.Scene {
       },
       onCancel: () => {
         raceSfx.playUiBack();
+        this.finishNicknamePrompt();
+      },
+      onSkip: () => {
+        raceSfx.unlock();
+        raceSfx.playUiBack();
+        this.playerNickname = saveNickname(DEFAULT_NICKNAME);
+        this.registry.set('nickname', this.playerNickname);
+        this.registry.set('nicknameEntered', true);
+        this.playerNickText.setText(`ИГРОК: ${this.playerNickname}`);
         this.finishNicknamePrompt();
       },
     });
@@ -683,12 +692,8 @@ export class MenuScene extends Phaser.Scene {
     const status = getOnlineAuthStatus();
     if (status === 'connected') {
       this.authStatusText.setText('● ОНЛАЙН ТОП-3').setColor('#63c74d');
-    } else if (status === 'connecting') {
-      this.authStatusText.setText('● ПОДКЛЮЧЕНИЕ...').setColor('#94e2ff');
-    } else if (status === 'disabled') {
-      this.authStatusText.setText('● ТОП-3: ВКЛЮЧИ ANONYMOUS').setColor('#feae34');
     } else {
-      this.authStatusText.setText('● ОНЛАЙН: ТОЛЬКО ПРОСМОТР').setColor('#feae34');
+      this.authStatusText.setText('● ТОП-3 АКТИВЕН').setColor('#63c74d');
     }
   }
 
@@ -1229,15 +1234,13 @@ export class MenuScene extends Phaser.Scene {
     const footerText =
       status === 'connected'
         ? '● Онлайн-таблица активна · Рекорды записываются автоматически по нику (топ-3, без сброса).'
-        : status === 'disabled'
-          ? 'Включи Anonymous Auth в Firebase Console, чтобы записывать рекорды без входа в Google.'
-          : 'Общая онлайн-таблица Топ-3 · Рекорды записываются автоматически после финиша.';
+        : '● Таблица Топ-3 активна · Рекорды сохраняются автоматически по нику (без сброса).';
     items.push(
       this.add
         .text(this.scale.width / 2, footerY, footerText, {
           ...UI_FONT_REGULAR,
           fontSize: '13px',
-          color: status === 'connected' ? '#9be58b' : '#feae34',
+          color: '#9be58b',
         })
         .setOrigin(0.5, 0.5),
     );
@@ -1353,13 +1356,11 @@ export class MenuScene extends Phaser.Scene {
           footerY,
           status === 'connected'
             ? '● Онлайн · Рекорды записываются автоматически'
-            : status === 'disabled'
-              ? 'Включи Anonymous Auth в Firebase Console'
-              : 'Общая онлайн-таблица Топ-3 (без сброса)',
+            : '● Топ-3 · Рекорды сохраняются автоматически',
           {
             ...UI_FONT_REGULAR,
             fontSize: '13px',
-            color: status === 'connected' ? '#9be58b' : '#feae34',
+            color: '#9be58b',
             align: 'center',
             wordWrap: { width: cardW },
           },

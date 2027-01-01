@@ -1,10 +1,11 @@
-import { MAX_NICKNAME_LENGTH, sanitizeNickname } from './leaderboard';
+import { DEFAULT_NICKNAME, MAX_NICKNAME_LENGTH, sanitizeNickname } from './leaderboard';
 
 type NicknameModalOptions = {
   initialValue: string;
   allowCancel: boolean;
   onSubmit: (nickname: string) => void;
   onCancel?: () => void;
+  onSkip?: () => void;
 };
 
 /**
@@ -14,7 +15,7 @@ type NicknameModalOptions = {
 export function showNicknameModal(options: NicknameModalOptions): () => void {
   const host = document.getElementById('game');
   if (!host) {
-    options.onSubmit(sanitizeNickname(options.initialValue) || 'Гонщик');
+    options.onSubmit(sanitizeNickname(options.initialValue) || DEFAULT_NICKNAME);
     return () => {};
   }
 
@@ -34,7 +35,9 @@ export function showNicknameModal(options: NicknameModalOptions): () => void {
 
   const subtitle = document.createElement('p');
   subtitle.className = 'nick-subtitle';
-  subtitle.textContent = `Введи свой ник для таблицы рекордов (до ${MAX_NICKNAME_LENGTH} символов)`;
+  subtitle.textContent = options.allowCancel
+    ? `Введи новый ник для таблицы рекордов (до ${MAX_NICKNAME_LENGTH} символов)`
+    : `Введи ник для таблицы рекордов (до ${MAX_NICKNAME_LENGTH} символов) или пропусти шаг`;
 
   const fieldRow = document.createElement('div');
   fieldRow.className = 'nick-field-row';
@@ -73,18 +76,17 @@ export function showNicknameModal(options: NicknameModalOptions): () => void {
   submitBtn.textContent = options.allowCancel ? 'СОХРАНИТЬ' : 'ВОЙТИ В ИГРУ';
   actions.appendChild(submitBtn);
 
-  let cancelBtn: HTMLButtonElement | undefined;
-  if (options.allowCancel) {
-    cancelBtn = document.createElement('button');
-    cancelBtn.type = 'button';
-    cancelBtn.className = 'nick-btn nick-btn-secondary';
-    cancelBtn.textContent = 'ОТМЕНА';
-    actions.appendChild(cancelBtn);
-  }
+  const secondaryBtn = document.createElement('button');
+  secondaryBtn.type = 'button';
+  secondaryBtn.className = 'nick-btn nick-btn-secondary';
+  secondaryBtn.textContent = options.allowCancel ? 'ОТМЕНА' : 'ПРОПУСТИТЬ';
+  actions.appendChild(secondaryBtn);
 
   const note = document.createElement('p');
   note.className = 'nick-note';
-  note.textContent = 'В таблице рекордов хранятся только первые 3 места на каждом уровне';
+  note.textContent = options.allowCancel
+    ? 'В таблице рекордов хранятся только первые 3 места на каждом уровне'
+    : `Без ника ты войдёшь как «${DEFAULT_NICKNAME}» — сменить его можно в меню в любой момент`;
 
   fieldRow.append(input, counter);
   card.append(title, subtitle, fieldRow, errorText, actions, note);
@@ -96,10 +98,15 @@ export function showNicknameModal(options: NicknameModalOptions): () => void {
     overlay.remove();
   };
 
-  const handleCancel = () => {
-    if (!options.allowCancel) return;
+  const handleSecondary = () => {
     cleanup();
-    options.onCancel?.();
+    if (options.allowCancel) {
+      options.onCancel?.();
+    } else if (options.onSkip) {
+      options.onSkip();
+    } else {
+      options.onSubmit(DEFAULT_NICKNAME);
+    }
   };
 
   const stopLeak = (event: Event) => {
@@ -120,18 +127,18 @@ export function showNicknameModal(options: NicknameModalOptions): () => void {
   }
 
   const onWindowKeyDown = (event: KeyboardEvent) => {
-    if (event.key === 'Escape' && options.allowCancel) {
+    if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      handleCancel();
+      handleSecondary();
     }
   };
 
   input.addEventListener('input', updateCounter);
-  cancelBtn?.addEventListener('click', (event) => {
+  secondaryBtn.addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
-    handleCancel();
+    handleSecondary();
   });
   window.addEventListener('keydown', onWindowKeyDown);
 
@@ -140,7 +147,7 @@ export function showNicknameModal(options: NicknameModalOptions): () => void {
     event.stopPropagation();
     const clean = sanitizeNickname(input.value);
     if (clean.length === 0) {
-      errorText.textContent = `Введи ник от 1 до ${MAX_NICKNAME_LENGTH} символов`;
+      errorText.textContent = `Введи ник от 1 до ${MAX_NICKNAME_LENGTH} символов или нажми «Пропустить»`;
       input.focus();
       return;
     }

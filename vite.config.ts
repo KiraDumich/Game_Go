@@ -6,5 +6,8 @@ export default defineConfig({
   base: './',
   server: {
     host: true,
+    port: 3000,
+    allowedHosts: true,
+    hmr: process.env.DISABLE_HMR !== 'true',
   },
 });
